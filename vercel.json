@@ -1,5 +1,6 @@
 {
   "framework": null,
+  "trailingSlash": true,
   "installCommand": "npm ci --include=dev",
   "buildCommand": "npm run build -w @club-treasury/shared && npm run build -w @club-treasury/web",
   "outputDirectory": "apps/web/out",
