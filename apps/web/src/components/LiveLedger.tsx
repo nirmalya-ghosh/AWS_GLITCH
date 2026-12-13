@@ -499,6 +499,11 @@ export default function LiveLedger() {
               Submit event expenses, review receipts and see what remains in the
               budget.
             </p>
+            <div className="cover-badges">
+              <span>SHA-256 Receipt Dedup</span>
+              <span>DynamoDB Atomic Lock</span>
+              <span>Zero Money Movement</span>
+            </div>
             <div
               className="treasury-scene"
               aria-hidden="true"
@@ -610,6 +615,7 @@ export default function LiveLedger() {
             </button>
             <button
               type="button"
+              className="secondary-btn"
               onClick={() => {
                 say("");
                 approvePreview("");
@@ -772,7 +778,7 @@ export default function LiveLedger() {
               </nav>
 
               {section === "overview" && (
-                <section className="section-page">
+                <section className="section-page" key="overview">
                   <div className="section-page-head">
                     <h2>{ledger.budget.name} · Budget overview</h2>
                   </div>
@@ -1288,7 +1294,7 @@ export default function LiveLedger() {
                 </section>
               )}
               {section === "priorities" && ledger.role !== "Member" && (
-                <section className="section-page">
+                <section className="section-page" key="priorities">
                   <h2>Event funding order</h2>
                   <p>
                     The text classifier estimates operational importance. Nearer
@@ -1298,7 +1304,7 @@ export default function LiveLedger() {
                 </section>
               )}
               {section === "submit" && ledger.role === "Member" && (
-                <section className="section-page">
+                <section className="section-page" key="submit">
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
@@ -1366,7 +1372,7 @@ export default function LiveLedger() {
                 </section>
               )}
               {section === "claims" && (
-                <section className="section-page">
+                <section className="section-page" key="claims">
                   <h2>Claims</h2>
                   {!ledger.claims.length && <p>No claims yet.</p>}
                 {ledger.claims.map((c) => (
@@ -1495,7 +1501,7 @@ export default function LiveLedger() {
               </section>
               )}
               {section === "history" && (
-                <section className="section-page">
+                <section className="section-page" key="history">
                   <h2>Decision history</h2>
                   <p className="guide-hint">
                     Every creation, budget edit, approval, clarification,

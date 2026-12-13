@@ -598,6 +598,7 @@ export default function Community() {
   return (
     <>
     <main className="live workspace" ref={shellRef} aria-hidden={howOpen}>
+      <div className="treasury-atmosphere" aria-hidden="true"><span /><span /></div>
       <header className="mast">
         <div className="wordmark">
           <i>
@@ -682,6 +683,8 @@ export default function Community() {
                 Verification code
                 <input
                   name="code"
+                  className="otp-input"
+                  placeholder="000000"
                   inputMode="numeric"
                   autoComplete="one-time-code"
                   pattern="[0-9]{6}"
@@ -791,7 +794,7 @@ export default function Community() {
             </nav>
 
             {main && section === "oversight" && (
-              <section className="section-page">
+              <section className="section-page" key={section}>
                 <h2>Club oversight</h2>
                 <div className="workspace-cards">
                   <article>
@@ -975,7 +978,7 @@ export default function Community() {
               </section>
             )}
             {section === "groups" && (
-              <section className="section-page">
+              <section className="section-page" key={section}>
                 <div className="tools">
                   <h2>
                     <Users size={20} /> Club groups
@@ -1098,7 +1101,7 @@ export default function Community() {
             </section>
             )}
             {section === "group" && activeGroup && group && (
-              <section className="section-page">
+              <section className="section-page" key={section}>
                 <h2>{group.group.name}</h2>
                 <p>{group.group.description}</p>
                 {main && (
@@ -1301,7 +1304,7 @@ export default function Community() {
               </section>
             )}
             {section === "ledger" && activeGroup && ledger && (
-              <section className="section-page">
+              <section className="section-page" key={section}>
                 <div className="tools">
                   <h2>{ledger.budget.name}</h2>
                   <button
@@ -1484,7 +1487,7 @@ export default function Community() {
               ledger &&
               !activeGroup.archived &&
               ledger.role === "Member" && (
-                <section className="section-page">
+                <section className="section-page" key={section}>
                   <div className="section-page-head">
                     <h2>{ledger.budget.name} · Submit a claim</h2>
                     <button
@@ -1557,7 +1560,7 @@ export default function Community() {
                 </section>
               )}
             {section === "review" && activeGroup && ledger && group?.manager && !desk && (
-              <section className="section-page">
+              <section className="section-page" key={section}>
                 <div className="section-page-head">
                   <h2>{ledger.budget.name} · Review Desk</h2>
                   <button
@@ -1820,7 +1823,7 @@ export default function Community() {
                   </section>
                 )}
             {section === "history" && activeGroup && ledger && (
-              <section className="section-page">
+              <section className="section-page" key={section}>
                 <div className="section-page-head">
                   <h2>{ledger.budget.name} · Decision history</h2>
                   <button
