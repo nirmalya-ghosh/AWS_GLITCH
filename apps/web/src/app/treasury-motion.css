@@ -602,6 +602,56 @@ body:has(.live) {
   position: relative;
 }
 
+.live .judge-password-card {
+  margin: 14px 0 8px;
+  padding: 10px 12px;
+  border: 1px solid rgba(110, 231, 183, 0.28);
+  border-radius: 12px;
+  background: #0b2b22;
+}
+
+.live .judge-password-card label {
+  margin: 0 0 6px;
+  color: #cde9dc;
+}
+
+.live .judge-password-copy {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+
+.live .judge-password-copy code {
+  width: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #d1fae5;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.live .judge-password-copy button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 7px 10px;
+  border-color: rgba(110, 231, 183, 0.36);
+  background: #164c3b;
+  color: #ecfdf5;
+  box-shadow: none;
+}
+
+.live .judge-password-error {
+  display: block;
+  margin-top: 5px;
+  color: #fde68a;
+  font-size: 13px;
+}
+
 .passwordBox input {
   padding-right: 48px;
 }

@@ -71,6 +71,7 @@ type SectionId =
 
 const SESSION_PERSONA_KEY = "demo-active-persona-v1";
 const QUICK_PERSONA_KEY = "demo-quick-persona-v1";
+const PUBLIC_JUDGE_PASSWORD = "CodeQuest#2026";
 
 const money = (paise: number) =>
   (paise / 100).toLocaleString("en-IN", {
@@ -145,6 +146,7 @@ export default function LiveLedger() {
   const [eventId, setEventId] = useState("evt-techfest");
   const [reviewClaimId, setReviewClaimId] = useState("");
   const [copiedLink, setCopiedLink] = useState(false);
+  const [passwordCopy, setPasswordCopy] = useState<"idle" | "copied" | "error">("idle");
   const [howOpen, setHowOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const seenNotifSigRef = useRef("");
@@ -353,7 +355,7 @@ export default function LiveLedger() {
       enterWorkspace(mapped);
       return;
     }
-    if (rawPass !== "CodeQuest#2026") {
+    if (rawPass !== PUBLIC_JUDGE_PASSWORD) {
       setAuthError(
         "Incorrect judge password. Enter CodeQuest#2026 (or leave blank to resume your previous signed-out persona).",
       );
@@ -411,6 +413,15 @@ export default function LiveLedger() {
     await navigator.clipboard.writeText(url.toString());
     setCopiedLink(true);
     setTimeout(() => setCopiedLink(false), 2200);
+  }
+
+  async function copyJudgePassword() {
+    try {
+      await navigator.clipboard.writeText(PUBLIC_JUDGE_PASSWORD);
+      setPasswordCopy("copied");
+    } catch {
+      setPasswordCopy("error");
+    }
   }
 
   // --- Sandbox Domain Mutations ---
@@ -1308,9 +1319,21 @@ export default function LiveLedger() {
                 />
               </label>
 
-              <label htmlFor="demo-password">
-                Public judge password: <code>CodeQuest#2026</code>
-              </label>
+              <div className="judge-password-card">
+                <label htmlFor="demo-password">Public judge password</label>
+                <div className="judge-password-copy">
+                  <code>{PUBLIC_JUDGE_PASSWORD}</code>
+                  <button type="button" onClick={() => void copyJudgePassword()}
+                    aria-label={passwordCopy === "copied" ? "Judge password copied" : "Copy judge password"}>
+                    {passwordCopy === "copied" ? <Check size={16} aria-hidden="true" /> : <Copy size={16} aria-hidden="true" />}
+                    {passwordCopy === "copied" ? "Copied" : "Copy"}
+                  </button>
+                </div>
+                <span className={passwordCopy === "error" ? "judge-password-error" : "sr-only"} role="status">
+                  {passwordCopy === "copied" ? "Password copied to clipboard." :
+                    passwordCopy === "error" ? "Copy failed. Select and copy the password above." : ""}
+                </span>
+              </div>
               <div className="passwordBox">
                 <input
                   id="demo-password"
