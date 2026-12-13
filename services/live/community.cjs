@@ -25,6 +25,7 @@ function createCommunity({
   sendCode,
   otpSecret,
   founderEmail,
+  autoVerifyFounder = false,
   namespace = CLUB,
   clock = Date.now,
 }) {
@@ -157,7 +158,8 @@ function createCommunity({
       ]);
       try {
         await sendCode(user.email, otp);
-      } catch {
+      } catch (err) {
+        if (err && err.status) throw err;
         fail(503, "Could not deliver a code. Try again in one minute.");
       }
       return { sent: true };
@@ -248,11 +250,46 @@ function createCommunity({
     const user = auth(identity),
       snapshot = await records(),
       { rows } = snapshot;
-    const profile = rows.get("USER#" + user.sub),
+    const isFounderEmail =
+      Boolean(founderEmail) && emailAddress(founderEmail) === user.email;
+    let profile = rows.get("USER#" + user.sub),
       verified = profile?.email === user.email;
     if (op === "send" || op === "verify")
       return onboard(op, snapshot, user, profile, body);
     if (op === "status") {
+      if (!verified && autoVerifyFounder && isFounderEmail) {
+        const account = {
+          ...key("USER#" + user.sub),
+          sub: user.sub,
+          email: user.email,
+          verifiedAt: stamp(),
+          role: profile?.role || null,
+          roleRequest: profile?.roleRequest || null,
+        };
+        const extraFounder = [];
+        if (!profile && !rows.has("FOUNDER")) {
+          account.role = "Main Treasurer";
+          extraFounder.push(
+            put({ ...key("FOUNDER"), sub: user.sub }),
+            audit(
+              "deployment",
+              "Initial Main Treasurer provisioned",
+              "",
+              user.sub,
+            ),
+          );
+        }
+        await save(
+          snapshot,
+          { Put: { TableName, Item: account } },
+          ...extraFounder,
+        );
+        const refreshed = await records();
+        rows.clear();
+        for (const [k, v] of refreshed.rows) rows.set(k, v);
+        profile = rows.get("USER#" + user.sub);
+        verified = profile?.email === user.email;
+      }
       if (!verified) return { verified: false, email: user.email };
       const groups = [...rows.values()]
         .filter((r) => r.SK.startsWith("GROUP#"))

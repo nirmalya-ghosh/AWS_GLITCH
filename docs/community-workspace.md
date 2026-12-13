@@ -15,7 +15,7 @@ The community workspace uses Google for identity, Amazon Cognito for federation,
 
 Group membership is separate from the global role. A transfer creates a pending destination request. Approving it removes the source membership and grants the destination membership in one transaction. Joining an additional group preserves existing access. An archived group is available to its management as read-only history. Users retain the role associated with their Cognito subject; a changed verified email triggers another code without creating a second account or role.
 
-The initial Main Treasurer is provisioned only after the deployment-configured Google email passes the app's OTP. The transaction adds a one-time founder marker and an audit item. Normal role changes apply to other accounts only, leaving at least one Main Treasurer. Community roles grant no AWS administrative access.
+The initial Main Treasurer (`CommunityFounderEmail`) is provisioned automatically on `status` once Google confirms the verified deployment founder email (`email_verified=true`), avoiding a self-sent SES OTP. All other accounts verify their email via a 6-digit SES OTP sent from `CommunitySender`. Normal role changes apply to other accounts only, leaving at least one Main Treasurer. Community roles grant no AWS administrative access.
 
 ## Data and approval
 

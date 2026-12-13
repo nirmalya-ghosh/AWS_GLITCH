@@ -218,27 +218,53 @@ const communityHandler = createCommunity({
   TableName,
   otpSecret: process.env.COMMUNITY_OTP_SECRET,
   founderEmail: process.env.COMMUNITY_FOUNDER_EMAIL,
+  autoVerifyFounder: Boolean(process.env.COMMUNITY_FOUNDER_EMAIL),
   sendCode: process.env.COMMUNITY_SES_FROM
     ? async (email, code) => {
         const { SESClient, SendEmailCommand } = require("@aws-sdk/client-ses");
         const sender = process.env.COMMUNITY_SES_FROM;
-        await new SESClient({}).send(
-          new SendEmailCommand({
-            Source: sender,
-            Destination: { ToAddresses: [email] },
-            Message: {
-              Subject: { Data: "Club Treasury verification code" },
-              Body: {
-                Text: {
-                  Data:
-                    "Your Club Treasury code is " +
-                    code +
-                    ". It expires in 10 minutes.",
+        try {
+          await new SESClient({}).send(
+            new SendEmailCommand({
+              Source: sender,
+              ReplyToAddresses: [sender],
+              Destination: { ToAddresses: [email] },
+              Message: {
+                Subject: { Data: "Your Club Treasury verification code: " + code },
+                Body: {
+                  Text: {
+                    Data:
+                      "Your Club Treasury verification code is " +
+                      code +
+                      ".\n\nThis one-time code expires in 10 minutes. If you did not request this login, you can ignore this email.",
+                  },
+                  Html: {
+                    Data:
+                      "<div style=\"font-family:system-ui,-apple-system,sans-serif;max-width:480px;margin:0 auto;padding:24px;border:1px solid #d5e2da;border-radius:12px;color:#12241c;\">" +
+                      "<p style=\"margin:0 0 8px;font-size:12px;letter-spacing:0.08em;color:#476356;text-transform:uppercase;\">Club Treasury</p>" +
+                      "<h2 style=\"margin:0 0 12px;font-size:20px;\">Email verification code</h2>" +
+                      "<p style=\"margin:0 0 16px;font-size:14px;line-height:1.5;\">Enter this one-time 6-digit code to verify your email address:</p>" +
+                      "<p style=\"margin:0 0 18px;font-size:28px;font-weight:700;letter-spacing:6px;font-family:monospace;color:#0d3426;\">" +
+                      code +
+                      "</p>" +
+                      "<p style=\"margin:0;font-size:12px;color:#476356;\">This code expires in 10 minutes.</p>" +
+                      "</div>",
+                  },
                 },
               },
-            },
-          }),
-        );
+            }),
+          );
+        } catch (err) {
+          if (err && err.name === "MessageRejected") {
+            fail(
+              503,
+              "Amazon SES sandbox blocked delivery because " +
+                email +
+                " is not verified in SES ap-southeast-2. Verify the recipient in SES or enable SES production access.",
+            );
+          }
+          throw err;
+        }
       }
     : undefined,
 });

@@ -577,8 +577,24 @@ async function verify() {
     all.groups.some((g) => g.id === alpha && g.allowed) &&
       all.groups.some((g) => g.id === beta && g.allowed),
   );
+  const autoClub = createCommunity({
+    db: DynamoDBDocumentClient.from(ddb),
+    TableName: testTable,
+    otpSecret: "test-only-secret-for-dynamodb-validation",
+    founderEmail: founder.email,
+    autoVerifyFounder: true,
+    namespace: "COMMUNITY#AUTO-FOUNDER-TEST",
+    sendCode: async (email, code) => mailbox.set("auto:" + email, code),
+    clock: () => now,
+  });
+  const founderAuto = await autoClub.handle("status", founder);
+  assert.equal(founderAuto.verified, true);
+  assert.equal(founderAuto.role, "Main Treasurer");
+  assert.equal(mailbox.has("auto:" + founder.email), false);
+  const memberAuto = await autoClub.handle("status", member);
+  assert.equal(memberAuto.verified, false);
   console.log(
-    "Passed: OTP attempt limit, throttling, expiry, re-verification, role escalation protection, two-group isolation, transfer, and atomic AWS approval with INR 1000 remaining.",
+    "Passed: OTP attempt limit, throttling, expiry, re-verification, autoVerifyFounder, role escalation protection, two-group isolation, transfer, and atomic AWS approval with INR 1000 remaining.",
   );
 }
 (async () => {
