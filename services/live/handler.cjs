@@ -242,7 +242,8 @@ const communityHandler = createCommunity({
       }
     : undefined,
 });
-const communityRoute = (e) => e.routeKey === "ANY /community/{proxy+}";
+const communityRoute = (e) =>
+  /^(?:ANY|GET|POST) \/community\/\{proxy\+\}$/.test(e.routeKey || "");
 function bodyFor(e) {
   if (!e.body) return {};
   try {

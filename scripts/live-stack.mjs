@@ -213,7 +213,14 @@ communityResource("CommunityJwt", "AWS::ApiGatewayV2::Authorizer", {
 });
 communityResource("CommunityRoute", "AWS::ApiGatewayV2::Route", {
   ApiId: api,
-  RouteKey: "ANY /community/{proxy+}",
+  RouteKey: "GET /community/{proxy+}",
+  Target: { "Fn::Join": ["/", ["integrations", integ]] },
+  AuthorizerId: ref("CommunityJwt"),
+  AuthorizationType: "JWT",
+});
+communityResource("CommunityPostRoute", "AWS::ApiGatewayV2::Route", {
+  ApiId: api,
+  RouteKey: "POST /community/{proxy+}",
   Target: { "Fn::Join": ["/", ["integrations", integ]] },
   AuthorizerId: ref("CommunityJwt"),
   AuthorizationType: "JWT",
