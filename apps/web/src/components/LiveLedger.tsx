@@ -17,6 +17,11 @@ import {
   ReceiptFileField,
   encodeValidatedReceipt,
 } from "@/components/ReceiptFileField";
+import {
+  AnimatedMoney,
+  BudgetProgressBar,
+  LiveAmountImpact,
+} from "@/components/BudgetVisuals";
 const base = process.env.NEXT_PUBLIC_API_URL!;
 const client = process.env.NEXT_PUBLIC_COGNITO_CLIENT_ID!;
 const money = (n: number) =>
@@ -73,6 +78,7 @@ type ReviewDesk = {
   otherPendingPaise: number;
   projectedPaise: number | null;
   eligible: boolean;
+  blockingClaim?: { id: string; title: string } | null;
   receiptCheckStatus?: "NO_RECEIPT" | "CHECKED" | "UNCHECKED_LEGACY";
   uncheckedReceiptsCount?: number;
   matches: {
@@ -129,6 +135,8 @@ export default function LiveLedger() {
   const [replyFiles, setReplyFiles] = useState<Record<string, File | null>>({});
   const [targetClaimId, setTargetClaimId] = useState("");
   const [copiedLink, setCopiedLink] = useState(false);
+  const [claimRupeesInput, setClaimRupeesInput] = useState("");
+  const [budgetRupeesInput, setBudgetRupeesInput] = useState("");
   const autoDeskRef = useRef("");
   type LiveSection =
     | "overview"
@@ -958,17 +966,33 @@ export default function LiveLedger() {
                     </div>
                   </div>
                   <div className="metrics">
-                    {[
-                      ["Budget", money(ledger.budget.budgetPaise)],
-                      ["Remaining", money(ledger.budget.remainingPaise)],
-                      ["Pending claims", pending.length],
-                    ].map(([label, value]) => (
-                      <article key={label}>
-                        <small>{label}</small>
-                        <strong>{value}</strong>
-                      </article>
-                    ))}
+                    <article>
+                      <small>Budget</small>
+                      <strong><AnimatedMoney paise={ledger.budget.budgetPaise} /></strong>
+                    </article>
+                    <article>
+                      <small>Remaining</small>
+                      <strong><AnimatedMoney paise={ledger.budget.remainingPaise} /></strong>
+                    </article>
+                    <article>
+                      <small>Pending claims</small>
+                      <strong>{pending.length}</strong>
+                    </article>
                   </div>
+                  <BudgetProgressBar
+                    allocatedPaise={ledger.budget.budgetPaise}
+                    approvedPaise={
+                      ledger.budget.budgetPaise - ledger.budget.remainingPaise
+                    }
+                    pendingPaise={ledger.claims
+                      .filter(
+                        (c) =>
+                          c.status === "Pending" ||
+                          c.status === "Clarification requested",
+                      )
+                      .reduce((sum, c) => sum + c.amountPaise, 0)}
+                    label={`${ledger.budget.name} budget utilization`}
+                  />
                   <div className="overview-cards">
                     <article>
                       <h3>Claims ledger</h3>
@@ -1161,9 +1185,17 @@ export default function LiveLedger() {
                           type="number"
                           min="0"
                           step=".01"
+                          value={budgetRupeesInput}
+                          onChange={(e) => setBudgetRupeesInput(e.target.value)}
                           required
                         />
                       </label>
+                      <LiveAmountImpact
+                        allocatedPaise={ledger.budget.budgetPaise}
+                        availablePaise={ledger.budget.remainingPaise}
+                        enteredRupees={Number(budgetRupeesInput)}
+                        mode="budget"
+                      />
                       <label>
                         Reason
                         <input name="reason" maxLength={500} required />
@@ -1299,10 +1331,21 @@ export default function LiveLedger() {
                     ].map(([label, value]) => (
                       <div key={label}>
                         <dt>{label}</dt>
-                        <dd>{money(Number(value))}</dd>
+                        <dd><AnimatedMoney paise={Number(value)} /></dd>
                       </div>
                     ))}
                   </dl>
+                  <BudgetProgressBar
+                    allocatedPaise={desk.allocatedPaise}
+                    approvedPaise={desk.approvedPaise}
+                    pendingPaise={desk.pendingPaise}
+                    candidatePaise={
+                      desk.claim.status === "Pending"
+                        ? desk.claim.amountPaise
+                        : 0
+                    }
+                    label="Review Desk live budget impact"
+                  />
                   <div className="accessLayout">
                     <article>
                       <h3>Receipt</h3>
@@ -1451,18 +1494,58 @@ export default function LiveLedger() {
                           .
                         </p>
                       )}
-                      {ledger.role === "Treasurer" && !desk.eligible && (
-                        <p className="desk-warning">
-                          Approve funding is locked because a higher-ranked
-                          claim should be reviewed first or remaining funds are
-                          insufficient for this amount.
-                        </p>
-                      )}
+                      {ledger.role === "Treasurer" &&
+                        (!desk.eligible ||
+                          desk.claim.amountPaise > desk.availablePaise) && (
+                          <div className="desk-warning">
+                            {desk.claim.amountPaise > desk.availablePaise ? (
+                              <>
+                                <b>Approve funding is locked:</b> Only{" "}
+                                {money(desk.availablePaise)} remains, which
+                                cannot cover this{" "}
+                                {money(desk.claim.amountPaise)} claim (short by{" "}
+                                {money(
+                                  desk.claim.amountPaise - desk.availablePaise,
+                                )}
+                                ).
+                              </>
+                            ) : desk.blockingClaim ? (
+                              <>
+                                <b>Approve funding is queued:</b> Higher-ranked
+                                claim <b>{desk.blockingClaim.title}</b> must be
+                                decided first.{" "}
+                                <button
+                                  type="button"
+                                  className="secondary-btn"
+                                  style={{
+                                    width: "auto",
+                                    marginBottom: 0,
+                                    marginTop: 8,
+                                  }}
+                                  disabled={busy}
+                                  onClick={() =>
+                                    void run(() =>
+                                      loadLiveDesk(event, desk.blockingClaim!.id),
+                                    )
+                                  }
+                                >
+                                  Open {desk.blockingClaim.title}
+                                </button>
+                              </>
+                            ) : (
+                              "Approve funding is locked because remaining funds are insufficient."
+                            )}
+                          </div>
+                        )}
                       <div className="tools">
                         {ledger.role === "Treasurer" && (
                           <button
                             value="approve"
-                            disabled={busy || !desk.eligible}
+                            disabled={
+                              busy ||
+                              !desk.eligible ||
+                              desk.claim.amountPaise > desk.availablePaise
+                            }
                           >
                             Approve funding
                           </button>
@@ -1526,6 +1609,7 @@ export default function LiveLedger() {
                           set(await request());
                           form.reset();
                           setSubmitFile(null);
+                          setClaimRupeesInput("");
                           say("Claim submitted and saved.");
                           navigateSection("claims");
                         } catch (err) {
@@ -1576,8 +1660,16 @@ export default function LiveLedger() {
                         min=".01"
                         max="9999999"
                         step=".01"
+                        value={claimRupeesInput}
+                        onChange={(e) => setClaimRupeesInput(e.target.value)}
                       />
                     </label>
+                    <LiveAmountImpact
+                      allocatedPaise={ledger.budget.budgetPaise}
+                      availablePaise={ledger.budget.remainingPaise}
+                      enteredRupees={Number(claimRupeesInput)}
+                      mode="claim"
+                    />
                     <ReceiptFileField
                       label="Fictional receipt (optional)"
                       inputName="receipt"
@@ -1601,7 +1693,11 @@ export default function LiveLedger() {
                       <p>
                         <span
                           className={
-                            c.status === "Approved" ? "approved" : "pending"
+                            c.status === "Approved"
+                              ? "approved"
+                              : c.status === "Rejected"
+                                ? "rejected"
+                                : "pending"
                           }
                         >
                           {c.status}

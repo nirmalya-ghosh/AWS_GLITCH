@@ -249,6 +249,45 @@ async function verify() {
     ).status,
     409,
   );
+  // Attempting to approve the second Rs.2,000 claim when only Rs.1,000 remains must fail with 409 and never overspend
+  const overspendAttempt = await event(
+    sub,
+    root + "/demo/claims/" + second.id + "/approve",
+    {
+      reason: "Attempt overspend past remaining Rs.1000",
+      version: end.budget.version,
+    },
+  );
+  assert.equal(overspendAttempt.status, 409);
+  assert.match(overspendAttempt.data.error, /Insufficient remaining budget/i);
+  assert.equal((await checked(sub, root + "/demo")).budget.remainingPaise, 100000);
+
+  // Separate Rs.4,000 event with Rs.2,000 + Rs.3,000 claims: first approves leaving Rs.2,000; Rs.3,000 is strictly blocked
+  await checked(sub, root + "/cap4k/create", {
+    name: "Budget Cap 4000 Check",
+    amountPaise: 400000,
+  });
+  await checked(member, root + "/cap4k/claims", {
+    title: "Mandatory safety compliance",
+    amountPaise: 200000,
+  });
+  const capRes = await checked(member, root + "/cap4k/claims", {
+    title: "Optional catering food",
+    amountPaise: 300000,
+  });
+  const cap2k = capRes.claims.find((c) => c.amountPaise === 200000);
+  const cap3k = capRes.claims.find((c) => c.amountPaise === 300000);
+  const after2k = await checked(sub, root + "/cap4k/claims/" + cap2k.id + "/approve", {
+    reason: "Within 4000 budget",
+    version: capRes.budget.version,
+  });
+  assert.equal(after2k.budget.remainingPaise, 200000);
+  const block3k = await event(sub, root + "/cap4k/claims/" + cap3k.id + "/approve", {
+    reason: "Cannot overspend 4000",
+    version: after2k.budget.version,
+  });
+  assert.equal(block3k.status, 409);
+  assert.equal((await checked(sub, root + "/cap4k")).budget.remainingPaise, 200000);
   const closeoutRes = await checked(sub, root + "/demo/closeout");
   const csv = closeoutRes.csv;
   assert.equal(closeoutRes.approvedCount, 1);

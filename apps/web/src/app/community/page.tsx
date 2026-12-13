@@ -15,6 +15,11 @@ import {
   ReceiptFileField,
   encodeValidatedReceipt,
 } from "@/components/ReceiptFileField";
+import {
+  AnimatedMoney,
+  BudgetProgressBar,
+  LiveAmountImpact,
+} from "@/components/BudgetVisuals";
 
 const api = process.env.NEXT_PUBLIC_API_URL;
 const domain = process.env.NEXT_PUBLIC_COMMUNITY_COGNITO_DOMAIN;
@@ -131,6 +136,7 @@ type ReviewDesk = {
   otherPendingPaise: number;
   projectedPaise: number | null;
   eligible: boolean;
+  blockingClaim?: { id: string; title: string } | null;
   receiptCheckStatus?: "NO_RECEIPT" | "CHECKED" | "UNCHECKED_LEGACY";
   uncheckedReceiptsCount?: number;
   matches: {
@@ -283,6 +289,8 @@ export default function Community() {
   const [otpCooldown, setOtpCooldown] = useState(0);
   const [submitFile, setSubmitFile] = useState<File | null>(null);
   const [replyFiles, setReplyFiles] = useState<Record<string, File | null>>({});
+  const [claimRupeesInput, setClaimRupeesInput] = useState("");
+  const [budgetRupeesInput, setBudgetRupeesInput] = useState("");
   type CommunitySection =
     | "oversight"
     | "groups"
@@ -2207,9 +2215,15 @@ export default function Community() {
                       <Wallet size={18} />
                       <h3>{event.name}</h3>
                       <p>
-                        {money(event.remainingPaise)} remaining ·{" "}
-                        {money(event.pendingPaise)} pending
+                        <AnimatedMoney paise={event.remainingPaise} /> remaining ·{" "}
+                        <AnimatedMoney paise={event.pendingPaise} /> pending
                       </p>
+                      <BudgetProgressBar
+                        allocatedPaise={event.budgetPaise}
+                        approvedPaise={event.budgetPaise - event.remainingPaise}
+                        pendingPaise={event.pendingPaise}
+                        label={`${event.name} utilization`}
+                      />
                       {event.oldestPending && (
                         <p>
                           Oldest pending since{" "}
@@ -2276,22 +2290,38 @@ export default function Community() {
                 <div className="metrics">
                   <article>
                     <small>Allocated</small>
-                    <strong>{money(ledger.budget.budgetPaise)}</strong>
+                    <strong><AnimatedMoney paise={ledger.budget.budgetPaise} /></strong>
                   </article>
                   <article>
                     <small>Remaining</small>
-                    <strong>{money(ledger.budget.remainingPaise)}</strong>
+                    <strong><AnimatedMoney paise={ledger.budget.remainingPaise} /></strong>
                   </article>
                   <article>
                     <small>Spent</small>
                     <strong>
-                      {money(
-                        ledger.budget.budgetPaise -
-                          ledger.budget.remainingPaise,
-                      )}
+                      <AnimatedMoney
+                        paise={
+                          ledger.budget.budgetPaise -
+                          ledger.budget.remainingPaise
+                        }
+                      />
                     </strong>
                   </article>
                 </div>
+                <BudgetProgressBar
+                  allocatedPaise={ledger.budget.budgetPaise}
+                  approvedPaise={
+                    ledger.budget.budgetPaise - ledger.budget.remainingPaise
+                  }
+                  pendingPaise={ledger.claims
+                    .filter(
+                      (c) =>
+                        c.status === "Pending" ||
+                        c.status === "Clarification requested",
+                    )
+                    .reduce((sum, c) => sum + c.amountPaise, 0)}
+                  label={`${ledger.budget.name} budget progress`}
+                />
                 {!activeGroup.archived && ledger.role === "Member" && (
                   <div className="tools" style={{ marginBottom: 14 }}>
                     <button
@@ -2342,9 +2372,17 @@ export default function Community() {
                               min="0"
                               max="9999999"
                               step=".01"
+                              value={budgetRupeesInput}
+                              onChange={(e) => setBudgetRupeesInput(e.target.value)}
                               required
                             />
                           </label>
+                          <LiveAmountImpact
+                            allocatedPaise={ledger.budget.budgetPaise}
+                            availablePaise={ledger.budget.remainingPaise}
+                            enteredRupees={Number(budgetRupeesInput)}
+                            mode="budget"
+                          />
                           <label>
                             Reason
                             <input name="reason" maxLength={500} required />
@@ -2385,10 +2423,25 @@ export default function Community() {
                     <div className="tools">
                       <b>{c.title}</b>
                       <span>
-                        {c.status} · {money(c.amountPaise)}
+                        <span
+                          className={
+                            c.status === "Approved"
+                              ? "approved"
+                              : c.status === "Rejected"
+                                ? "rejected"
+                                : "pending"
+                          }
+                        >
+                          {c.status}
+                        </span>{" "}
+                        · {money(c.amountPaise)}
                       </span>
                     </div>
-                    {c.reason && <p>{c.reason}</p>}
+                    {c.reason && (
+                      <p className="guide-hint">
+                        <b>Reviewer note:</b> {c.reason}
+                      </p>
+                    )}
                     {group?.manager ? (
                       <button
                         disabled={busy}
@@ -2490,6 +2543,7 @@ export default function Community() {
                             }),
                           );
                           setSubmitFile(null);
+                          setClaimRupeesInput("");
                           await update(token);
                           setMessage("Claim submitted and saved.");
                           navigateSection("ledger");
@@ -2521,9 +2575,17 @@ export default function Community() {
                         min=".01"
                         max="9999999"
                         step=".01"
+                        value={claimRupeesInput}
+                        onChange={(e) => setClaimRupeesInput(e.target.value)}
                         required
                       />
                     </label>
+                    <LiveAmountImpact
+                      allocatedPaise={ledger.budget.budgetPaise}
+                      availablePaise={ledger.budget.remainingPaise}
+                      enteredRupees={Number(claimRupeesInput)}
+                      mode="claim"
+                    />
                     <label>
                       Category
                       <select name="category">
@@ -2639,10 +2701,23 @@ export default function Community() {
                       ].map(([label, value]) => (
                         <div key={label}>
                           <dt>{label}</dt>
-                          <dd>{money(Number(value))}</dd>
+                          <dd>
+                            <AnimatedMoney paise={Number(value)} />
+                          </dd>
                         </div>
                       ))}
                     </dl>
+                    <BudgetProgressBar
+                      allocatedPaise={desk.allocatedPaise}
+                      approvedPaise={desk.approvedPaise}
+                      pendingPaise={desk.pendingPaise}
+                      candidatePaise={
+                        desk.claim.status === "Pending"
+                          ? desk.claim.amountPaise
+                          : 0
+                      }
+                      label="Review Desk live budget impact"
+                    />
                     {desk.projectedPaise !== null && (
                       <p
                         className={
@@ -2651,15 +2726,18 @@ export default function Community() {
                             : "desk-estimate"
                         }
                       >
-                        {money(desk.availablePaise)} available.{" "}
+                        <AnimatedMoney paise={desk.availablePaise} /> available.{" "}
                         {desk.projectedPaise < 0
-                          ? "This approval would exceed the budget by " +
-                            money(-desk.projectedPaise)
-                          : "This " +
+                          ? "Approving this " +
                             money(desk.claim.amountPaise) +
-                            " approval would leave " +
+                            " claim would exceed the budget by " +
+                            money(-desk.projectedPaise) +
+                            " and is strictly blocked"
+                          : "Approving this " +
+                            money(desk.claim.amountPaise) +
+                            " claim would leave " +
                             money(desk.projectedPaise)}
-                        . This is an estimate.
+                        .
                       </p>
                     )}
                     <div className="workspace-cards">
@@ -2770,71 +2848,120 @@ export default function Community() {
                     </div>
                     {!activeGroup.archived &&
                       desk.claim.status === "Pending" && (
-                        <Form
+                        <form
                           key={desk.claim.id + "-" + desk.version}
-                          submit={(f) =>
-                            review(
-                              desk.claim.id,
-                              String(f.get("action")),
-                              f,
-                              desk.version,
-                            )
-                          }
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            const f = new FormData(e.currentTarget);
+                            const op = (
+                              e.nativeEvent as SubmitEvent
+                            ).submitter?.getAttribute("value");
+                            if (op)
+                              review(
+                                desk.claim.id,
+                                op,
+                                f,
+                                desk.version,
+                              );
+                          }}
                         >
                           <label>
-                            Decision
-                            <select name="action">
-                              <option value="clarify">
-                                Request clarification
-                              </option>
-                              <option value="reject">Reject</option>
-                              {desk.eligible && (
-                                <option value="approve">Approve funding</option>
-                              )}
-                            </select>
+                            Decision reason
+                            <input
+                              required
+                              name="reason"
+                              maxLength={500}
+                              placeholder="Explain approval, clarification requested, or rejection"
+                            />
                           </label>
-                          <label>
-                            Reason
-                            <input required name="reason" maxLength={500} />
-                          </label>
-                          {desk.matches.length > 0 && desk.eligible && (
-                            <label className="desk-check">
-                              <input type="checkbox" name="acknowledge" /> I
-                              reviewed the exact file match and have documented
-                              why approval is appropriate.
-                            </label>
-                          )}
-                          {desk.claim.status === "Pending" &&
-                            desk.projectedPaise !== null && (
-                              <p
-                                className={
-                                  desk.projectedPaise < 0
-                                    ? "desk-warning"
-                                    : "desk-estimate"
-                                }
-                              >
-                                {money(desk.availablePaise)} available.{" "}
-                                {desk.projectedPaise < 0
-                                  ? "Approving this " +
-                                    money(desk.claim.amountPaise) +
-                                    " claim would exceed the budget by " +
-                                    money(-desk.projectedPaise)
-                                  : "Approving this " +
-                                    money(desk.claim.amountPaise) +
-                                    " claim would leave " +
-                                    money(desk.projectedPaise)}
-                                .
-                              </p>
+                          {desk.matches.length > 0 &&
+                            desk.eligible &&
+                            desk.claim.amountPaise <= desk.availablePaise && (
+                              <label className="desk-check">
+                                <input type="checkbox" name="acknowledge" /> I
+                                reviewed the exact file match and have documented
+                                why approval is appropriate.
+                              </label>
                             )}
-                          {!desk.eligible && (
-                            <p className="desk-warning">
-                              Approve funding is unavailable until higher-ranked
-                              claims are reviewed or remaining budget covers this
-                              amount.
-                            </p>
+                          {(!desk.eligible ||
+                            desk.claim.amountPaise > desk.availablePaise) && (
+                            <div className="desk-warning">
+                              {desk.claim.amountPaise > desk.availablePaise ? (
+                                <>
+                                  <b>Approve funding is locked:</b> Only{" "}
+                                  {money(desk.availablePaise)} remains, which
+                                  cannot cover this{" "}
+                                  {money(desk.claim.amountPaise)} claim (short
+                                  by{" "}
+                                  {money(
+                                    desk.claim.amountPaise -
+                                      desk.availablePaise,
+                                  )}
+                                  ).
+                                </>
+                              ) : desk.blockingClaim ? (
+                                <>
+                                  <b>Approve funding is queued:</b> Higher-ranked
+                                  claim <b>{desk.blockingClaim.title}</b> must
+                                  be decided first (remaining budget after it is
+                                  allocated will determine affordability).{" "}
+                                  <button
+                                    type="button"
+                                    className="secondary-btn"
+                                    style={{
+                                      width: "auto",
+                                      marginBottom: 0,
+                                      marginTop: 8,
+                                    }}
+                                    disabled={busy}
+                                    onClick={() =>
+                                      openDesk(
+                                        groupId,
+                                        eventId,
+                                        desk.blockingClaim!.id,
+                                      )
+                                    }
+                                  >
+                                    Open {desk.blockingClaim.title}
+                                  </button>
+                                </>
+                              ) : (
+                                "Approve funding is locked because remaining funds are insufficient."
+                              )}
+                            </div>
                           )}
-                          <button disabled={busy}>Save decision</button>
-                        </Form>
+                          <div className="tools">
+                            <button
+                              type="submit"
+                              value="approve"
+                              disabled={
+                                busy ||
+                                !desk.eligible ||
+                                desk.claim.amountPaise > desk.availablePaise
+                              }
+                            >
+                              Approve funding
+                            </button>
+                            <button
+                              type="submit"
+                              value="clarify"
+                              className="secondary-btn"
+                              style={{ width: "auto", marginBottom: 0 }}
+                              disabled={busy}
+                            >
+                              Request clarification
+                            </button>
+                            <button
+                              type="submit"
+                              value="reject"
+                              className="secondary-btn"
+                              style={{ width: "auto", marginBottom: 0 }}
+                              disabled={busy}
+                            >
+                              Reject
+                            </button>
+                          </div>
+                        </form>
                       )}
                     <h3>Claim timeline</h3>
                     <History rows={[...desk.audit].reverse()} />

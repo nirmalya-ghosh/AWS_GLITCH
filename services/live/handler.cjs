@@ -834,6 +834,7 @@ async function handle(e, context) {
       const uncheckedReceiptsCount = state.claims.filter(
         (item) => item.id !== c.id && item.receiptKey && !item.receiptSha256,
       ).length;
+      const topFundable = state.ranking.find((r) => r.fund);
       return reply(200, {
         claim: c,
         version: b.version,
@@ -846,7 +847,15 @@ async function handle(e, context) {
           c.status === "Pending" ? b.remainingPaise - c.amountPaise : null,
         eligible:
           c.status === "Pending" &&
-          state.ranking.find((r) => r.fund)?.id === c.id,
+          b.remainingPaise >= c.amountPaise &&
+          topFundable?.id === c.id,
+        blockingClaim:
+          c.status === "Pending" &&
+          b.remainingPaise >= c.amountPaise &&
+          topFundable &&
+          topFundable.id !== c.id
+            ? { id: topFundable.id, title: topFundable.title }
+            : null,
         receiptCheckStatus: !c.receiptKey
           ? "NO_RECEIPT"
           : c.receiptSha256
@@ -990,11 +999,27 @@ async function handle(e, context) {
               matchedClaimIds: matches.map((m) => m.claimId),
             };
           }
-          const pick = state.ranking.find((r) => r.fund);
-          if (!pick || pick.id !== c.id)
-            fail(409, "Review the highest-ranked fundable work first");
           if (!cash(c.amountPaise) || !c.amountPaise)
             fail(409, "Invalid stored amount");
+          if (b.remainingPaise < c.amountPaise)
+            fail(
+              409,
+              "Insufficient remaining budget (INR " +
+                (b.remainingPaise / 100).toFixed(2) +
+                " available) to approve this INR " +
+                (c.amountPaise / 100).toFixed(2) +
+                " claim.",
+            );
+          const pick = state.ranking.find((r) => r.fund);
+          if (!pick || pick.id !== c.id)
+            fail(
+              409,
+              pick
+                ? "Review the highest-ranked fundable claim first (" +
+                    pick.title +
+                    ")."
+                : "Insufficient remaining budget to fund this claim.",
+            );
           values[":balance"] = b.remainingPaise - c.amountPaise;
           values[":amt"] = c.amountPaise;
           update += ", remainingPaise=:balance";
