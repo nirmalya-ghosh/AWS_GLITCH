@@ -48,8 +48,8 @@ The deployed Next.js frontend ([`apps/web`](apps/web)) exposes three distinct wo
      - `treasurer` downloads **`event-closeout.csv`** (`GET /events/{eventId}/closeout`) containing strictly approved expenses with spreadsheet formula injection neutralized.
 
 2. **Authenticated Community Workspace (`/community/` at `https://aws-glitch-treasury.vercel.app/community/`)**
-   - Uses **Google OAuth 2.0 (PKCE) via Amazon Cognito** + **6-digit email OTP verification** delivered via **Gmail API (`gmail.send`)** (or **Amazon SES** fallback). The configured founder (`CommunityFounderEmail`) is auto-verified (`autoVerifyFounder`) on first login as `Main Treasurer`.
-   - Adds multi-group isolation (`Technical Events`, `Cultural Events`, etc.), explicit **group join** and **group transfer** approvals, `Sub-Treasurer` role delegation, a **Main Treasurer Oversight Dashboard** (comparing groups, surfacing oldest unresolved claims, and forecasting groups where pending claims exceed remaining funds), cross-event intra-group SHA-256 duplicate warnings, and group-scoped **Event Closeout CSV** exports.
+   - Uses **Google OAuth 2.0 (PKCE) via Amazon Cognito** + automatic **6-digit email OTP verification** (valid for 10 minutes) delivered via **Gmail API (`gmail.send`)** from AWS Secrets Manager (`club-treasury-live/gmail-otp`) with explicit SES option. The configured founder (`CommunityFounderEmail`) is auto-verified (`autoVerifyFounder`) on first login as `Main Treasurer`.
+   - Implements the complete A–E club workflow across separate section pages: `Main Treasurer` club-wide oversight & lead Sub-Treasurer designation; `Sub-Treasurer` scoped group management + assigned join/transfer queues; `Member` profile updates (`displayName`, `department`, `bio`), `Sub-Treasurer` promotion applications, group discovery, join/transfer requests, and **Member notices & next actions** (including group deletion notifications to all connected members); plus group-scoped **Review Desk**, SHA-256 duplicate warnings, and **Event Closeout CSV**.
 
 3. **Offline Practice Simulation (`/` -> "Or open offline practice simulation")**
    - Runs entirely in the browser (`judge` / `CodeQuestDemo`) as an instant zero-credential fallback clearly badged as `PUBLIC JUDGE DEMO · LOCAL SIMULATION`.
@@ -59,7 +59,7 @@ flowchart TB
     User["Campus User or Judge Browser"]
 
     subgraph Frontend["Next.js App Router on Vercel (apps/web)"]
-        DemoUI["Live Demo Ledger (/)\nLiveLedger.tsx + #how-it-works Guide"]
+        DemoUI["Live Demo Ledger (/)\nLiveLedger.tsx + Locked HowItWorksModal"]
         SimUI["Offline Simulation\nIn-browser Demo State"]
         CommUI["Community Workspace (/community/)\nGoogle PKCE + OTP + Oversight + Review Desk"]
     end
@@ -227,7 +227,7 @@ flowchart TD
 |---|---|
 | `handle(e, context)` | Entrypoint for `/events/{eventId}/*`; enforces JWT access tokens for demo routes, blocks cross-access to `cw-*` community events, and routes mutations through optimistic `version` checks. |
 | `communityRequest(e, jwt, workspace)` | Enforces `COMMUNITY_CLIENT_ID` ID tokens, verifies group membership/manager permissions via `workspace.ledgerAccess()`, aggregates club event rollups, and proxies authorized ledger requests into `handle()` with `context.guard`. |
-| `createCommunity(...)` | Implements `status`, `send`, `verify`, `role`, `assign-role`, `create-group`, `join`, `group`, `decide`, `remove`, and `manage-group`, using HMAC-SHA256 OTP challenges with rate limiting (`<= 5` sends, 60s cooldown) and attempt caps (`<= 5`). |
+| `createCommunity(...)` | Implements `status`, `send`, `verify`, `role`, `update-profile`, `request-role`, `assign-role`, `create-group`, `join`, `group`, `decide`, `remove`, `manage-group`, `delete-group`, and `dismiss-notice` with lead Sub-Treasurer resolution (`leadSub`), HMAC-SHA256 OTP challenges (`<= 5` sends/hr, 60s cooldown, `<= 5` attempts), and member action notices (`NOTICE#`). |
 | `buildOtpMimeMessage()`, `loadGmailConfig()`, `sendOtpViaGmailApi()` & `createOtpSender()` | Builds sanitized plain-text emails (`Subject: Your Club Treasury verification code`, 6-digit OTP, 10m expiry, ignore notice), loads dedicated Gmail OAuth credentials from AWS Secrets Manager (`club-treasury-live/gmail-otp`), sends via Gmail API (`users.messages.send`), and never silently falls back to SES when `COMMUNITY_OTP_PROVIDER=gmail`. |
 | `saveReceipt()` & `exactMatches()` | Streams raw receipt bytes to private S3 (`<= 1 MiB`), computes SHA-256 server-side, writes `RECEIPTS#<group>` entries, atomically cleans up stale hashes on clarification resubmission, and detects identical-byte uploads across a group even when filenames differ. |
 | `rankWork(claims, remaining)` | Multinomial Naive Bayes text classifier (`essential` / `operational` / `optional`) + deadline urgency bonus (`+30`/`+20`/`+8`) without ever inspecting user identities, timestamps, or receipt contents. |
@@ -239,7 +239,7 @@ flowchart TD
   - `GET /events/{eventId}` (`_directory` lists accessible events), `POST /events/{eventId}/create`, `POST /events/{eventId}/access`, `POST /events/{eventId}/budget`, `GET /events/{eventId}/portfolio`, `GET /events/{eventId}/closeout`
   - `POST /events/{eventId}/claims`, `GET /events/{eventId}/claims/{claimId}/review`, `GET /events/{eventId}/claims/{claimId}/receipt`, `POST /events/{eventId}/claims/{claimId}/{approve|reject|clarify|reply}`
 - **Community Proxy Routes (Cognito `CommunityClient` ID Token)**:
-  - `GET|POST /community/{proxy+}` handling `status`, `send`, `verify`, `role`, `assign-role`, `create-group`, `join`, `decide`, `remove`, `manage-group`, `groups/{group}`, and `groups/{group}/events/{eventId}/...`
+  - `GET|POST /community/{proxy+}` handling `status`, `send`, `verify`, `role`, `update-profile`, `request-role`, `assign-role`, `create-group`, `join`, `decide`, `remove`, `manage-group`, `delete-group`, `dismiss-notice`, `groups/{group}`, and `groups/{group}/events/{eventId}/...`
 
 ---
 

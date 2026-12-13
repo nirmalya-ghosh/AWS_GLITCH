@@ -34,6 +34,7 @@ type Group = {
   manager: boolean;
   archived: boolean;
   managers?: string[];
+  leadManager?: { sub: string; label: string; role?: string | null } | null;
 };
 type Account = {
   sub: string;
@@ -62,6 +63,8 @@ type Join = {
   source: string;
   status: string;
   reason?: string;
+  decidedByEmail?: string;
+  decidedAt?: string;
   timestamp: string;
 };
 type Audit = {
@@ -992,74 +995,24 @@ export default function Community() {
                         profile.groups?.find((g) => g.id === r.group)?.name ||
                         "Group";
                       return (
-                        <form
+                        <JoinDecisionItem
                           key={r.SK}
-                          onSubmit={(e) => {
-                            e.preventDefault();
-                            const f = new FormData(e.currentTarget);
-                            const decision =
-                              (
-                                e.nativeEvent as SubmitEvent
-                              ).submitter?.getAttribute("value") || "Approved";
-                            const reasonInput = String(
-                              f.get("reason") || "",
-                            ).trim();
+                          requestItem={r}
+                          groupName={targetGroupName}
+                          busy={busy}
+                          onDecide={(status, reason) =>
                             mutate("decide", {
                               group: r.group,
                               sub: r.sub,
-                              status: decision,
-                              reason:
-                                reasonInput ||
-                                (decision === "Approved"
-                                  ? "Approved for " + targetGroupName
-                                  : "Declined for " + targetGroupName),
-                            });
+                              status,
+                              reason,
+                            })
+                          }
+                          onOpenGroup={() => {
+                            pick(r.group);
+                            navigateSection("group", false, r.group, "");
                           }}
-                        >
-                          <p>
-                            <b>{r.email}</b> ·{" "}
-                            {r.source ? "Transfer to " : "Join "}
-                            <b>{targetGroupName}</b> · {ageLabel(r.timestamp)}
-                          </p>
-                          <label>
-                            Note for member (optional)
-                            <input
-                              name="reason"
-                              maxLength={500}
-                              placeholder="Approved for group access"
-                            />
-                          </label>
-                          <div className="tools">
-                            <button
-                              type="submit"
-                              value="Approved"
-                              disabled={busy}
-                            >
-                              Approve join
-                            </button>
-                            <button
-                              type="submit"
-                              value="Rejected"
-                              className="secondary-btn"
-                              style={{ width: "auto", marginBottom: 0 }}
-                              disabled={busy}
-                            >
-                              Reject
-                            </button>
-                            <button
-                              type="button"
-                              className="secondary-btn"
-                              style={{ width: "auto", marginBottom: 0 }}
-                              disabled={busy}
-                              onClick={() => {
-                                pick(r.group);
-                                navigateSection("group", false, r.group, "");
-                              }}
-                            >
-                              Open group
-                            </button>
-                          </div>
-                        </form>
+                        />
                       );
                     })}
                   </article>
@@ -1096,6 +1049,15 @@ export default function Community() {
                           {g.name}
                           {g.archived ? " (archived)" : ""}
                         </h3>
+                        {g.leadManager && (
+                          <p>
+                            Lead{" "}
+                            {g.leadManager.role === "Sub-Treasurer"
+                              ? "Sub-Treasurer"
+                              : "Manager"}
+                            : <b>{g.leadManager.label}</b>
+                          </p>
+                        )}
                         <p>
                           {list.length} events ·{" "}
                           {money(
@@ -1260,8 +1222,45 @@ export default function Community() {
                   </Form>
                 </details>
               )}
+              {staff && !main && (
+                <article style={{ marginBottom: 16 }}>
+                  <h3>Assigned group join &amp; transfer queue</h3>
+                  {pendingMemberships.length === 0 ? (
+                    <p>No pending join requests in your assigned groups.</p>
+                  ) : (
+                    pendingMemberships.map((r) => {
+                      const targetGroupName =
+                        profile.groups?.find((g) => g.id === r.group)?.name ||
+                        "Group";
+                      return (
+                        <JoinDecisionItem
+                          key={r.SK}
+                          requestItem={r}
+                          groupName={targetGroupName}
+                          busy={busy}
+                          onDecide={(status, reason) =>
+                            mutate("decide", {
+                              group: r.group,
+                              sub: r.sub,
+                              status,
+                              reason,
+                            })
+                          }
+                          onOpenGroup={() => {
+                            pick(r.group);
+                            navigateSection("group", false, r.group, "");
+                          }}
+                        />
+                      );
+                    })
+                  )}
+                </article>
+              )}
               {!profile.groups?.length && (
-                <p>No groups have been created yet.</p>
+                <p>
+                  No groups have been created yet. Wait for the Main Treasurer
+                  or an assigned Sub-Treasurer to create a group.
+                </p>
               )}
               <div className="workspace-cards">
                 {profile.groups?.map((g) => {
@@ -1272,6 +1271,15 @@ export default function Community() {
                     <article key={g.id}>
                       <h3>{g.name}</h3>
                       <p>{g.description}</p>
+                      {g.leadManager && (
+                        <p>
+                          Lead{" "}
+                          {g.leadManager.role === "Sub-Treasurer"
+                            ? "Sub-Treasurer"
+                            : "Manager"}
+                          : <b>{g.leadManager.label}</b>
+                        </p>
+                      )}
                       {g.archived && <p>Archived</p>}
                       {g.allowed ? (
                         <button
@@ -1335,21 +1343,59 @@ export default function Community() {
               <section className="section-page" key={section}>
                 <h2>{group.group.name}</h2>
                 <p>{group.group.description}</p>
+                {group.group.leadManager && (
+                  <p className="guide-hint">
+                    Lead{" "}
+                    {group.group.leadManager.role === "Sub-Treasurer"
+                      ? "Sub-Treasurer"
+                      : "Manager"}
+                    : <b>{group.group.leadManager.label}</b>
+                  </p>
+                )}
                 {main && (
                   <details>
                     <summary>Managers and archive settings</summary>
                     <Form
-                      key={activeGroup.id + activeGroup.managers?.join()}
+                      key={
+                        activeGroup.id +
+                        (activeGroup.leadManager?.sub || "") +
+                        activeGroup.managers?.join()
+                      }
                       submit={(f) =>
                         mutate("manage-group", {
                           group: groupId,
                           archived: f.get("archived") === "on",
+                          leadSub: String(f.get("leadSub") || ""),
                           managers: f.getAll("managers"),
                         })
                       }
                     >
                       <label>
-                        Managers
+                        Lead Sub-Treasurer / Manager
+                        <select
+                          name="leadSub"
+                          defaultValue={
+                            activeGroup.leadManager?.sub ||
+                            activeGroup.managers?.[0] ||
+                            ""
+                          }
+                        >
+                          <option value="">Keep current lead</option>
+                          {profile.accounts
+                            ?.filter(
+                              (a) =>
+                                a.role === "Sub-Treasurer" ||
+                                a.role === "Main Treasurer",
+                            )
+                            .map((a) => (
+                              <option key={a.sub} value={a.sub}>
+                                {(a.displayName || a.email) + " (" + a.role + ")"}
+                              </option>
+                            ))}
+                        </select>
+                      </label>
+                      <label>
+                        All assigned managers
                         <select
                           name="managers"
                           multiple
@@ -1363,7 +1409,7 @@ export default function Community() {
                             )
                             .map((a) => (
                               <option key={a.sub} value={a.sub}>
-                                {a.email}
+                                {(a.displayName || a.email) + " (" + a.role + ")"}
                               </option>
                             ))}
                         </select>
@@ -1450,6 +1496,37 @@ export default function Community() {
                             </div>
                           </form>
                         ))}
+                      {(profile.requests?.filter(
+                        (r) => r.group === groupId && r.status !== "Pending",
+                      ).length ?? 0) > 0 && (
+                        <div style={{ marginTop: 14 }}>
+                          <small>Handled membership decisions</small>
+                          {profile.requests
+                            ?.filter(
+                              (r) =>
+                                r.group === groupId && r.status !== "Pending",
+                            )
+                            .slice(0, 8)
+                            .map((r) => (
+                              <p key={r.SK}>
+                                <b>{r.email}</b> ·{" "}
+                                <span
+                                  className={
+                                    r.status === "Approved"
+                                      ? "approved"
+                                      : "pending"
+                                  }
+                                >
+                                  {r.status}
+                                </span>
+                                {r.decidedByEmail
+                                  ? " · Decided by " + r.decidedByEmail
+                                  : ""}
+                                {r.reason ? " · " + r.reason : ""}
+                              </p>
+                            ))}
+                        </div>
+                      )}
                     </details>
                     <details>
                       <summary>Group members</summary>
@@ -2309,6 +2386,79 @@ export default function Community() {
     </main>
     <HowItWorksModal open={howOpen} onClose={() => setHowOpen(false)} />
     </>
+  );
+}
+
+function JoinDecisionItem({
+  requestItem,
+  groupName,
+  busy,
+  onDecide,
+  onOpenGroup,
+}: {
+  requestItem: Join;
+  groupName: string;
+  busy: boolean;
+  onDecide: (status: "Approved" | "Rejected", reason: string) => void;
+  onOpenGroup: () => void;
+}) {
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        const f = new FormData(e.currentTarget);
+        const rawDecision =
+          (e.nativeEvent as SubmitEvent).submitter?.getAttribute("value") ||
+          "Approved";
+        const decision: "Approved" | "Rejected" =
+          rawDecision === "Rejected" ? "Rejected" : "Approved";
+        const reasonInput = String(f.get("reason") || "").trim();
+        onDecide(
+          decision,
+          reasonInput ||
+            (decision === "Approved"
+              ? "Approved for " + groupName
+              : "Declined for " + groupName),
+        );
+      }}
+    >
+      <p>
+        <b>{requestItem.email}</b> ·{" "}
+        {requestItem.source ? "Transfer to " : "Join "}
+        <b>{groupName}</b> · {ageLabel(requestItem.timestamp)}
+      </p>
+      <label>
+        Note for member (optional)
+        <input
+          name="reason"
+          maxLength={500}
+          placeholder="Approved for group access"
+        />
+      </label>
+      <div className="tools">
+        <button type="submit" value="Approved" disabled={busy}>
+          Approve join
+        </button>
+        <button
+          type="submit"
+          value="Rejected"
+          className="secondary-btn"
+          style={{ width: "auto", marginBottom: 0 }}
+          disabled={busy}
+        >
+          Reject
+        </button>
+        <button
+          type="button"
+          className="secondary-btn"
+          style={{ width: "auto", marginBottom: 0 }}
+          disabled={busy}
+          onClick={onOpenGroup}
+        >
+          Open group
+        </button>
+      </div>
+    </form>
   );
 }
 

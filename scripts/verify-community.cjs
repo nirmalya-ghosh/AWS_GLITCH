@@ -94,6 +94,7 @@ async function verify() {
   assert.equal((await op(founder, "status")).role, "Main Treasurer");
   await onboard(sub, "Sub-Treasurer");
   await onboard(member, "Member");
+  assert.equal((await op(member, "status")).groups.length, 0);
   await onboard(outsider, "Main Treasurer");
   assert.equal((await op(outsider, "status")).role, null);
   await denied(
@@ -129,13 +130,26 @@ async function verify() {
   });
   await op(founder, "manage-group", {
     group: beta,
+    leadSub: outsider.sub,
     managers: [outsider.sub],
     archived: false,
   });
+  const founderGroups = (await op(founder, "status")).groups;
+  assert.equal(founderGroups.find((g) => g.id === alpha)?.leadManager?.sub, sub.sub);
+  assert.equal(founderGroups.find((g) => g.id === beta)?.leadManager?.sub, outsider.sub);
   const group = (actor, id) => op(actor, "group", {}, { group: id });
   await denied(() => group(sub, beta), 403);
   await denied(() => group(member, alpha), 403);
   await op(member, "join", { group: alpha });
+  await denied(() => op(member, "join", { group: alpha }), 409);
+  const subPending = (await op(sub, "status")).requests.filter(
+    (r) => r.group === alpha && r.sub === member.sub && r.status === "Pending",
+  );
+  const founderPending = (await op(founder, "status")).requests.filter(
+    (r) => r.group === alpha && r.sub === member.sub && r.status === "Pending",
+  );
+  assert.equal(subPending.length, 1);
+  assert.equal(founderPending.length, 1);
   await denied(() => group(member, alpha), 403);
   const decision = {
     sub: "member",
@@ -143,6 +157,11 @@ async function verify() {
     reason: "Verified fictional group member",
   };
   await op(sub, "decide", { group: alpha, ...decision });
+  const founderHandled = (await op(founder, "status")).requests.find(
+    (r) => r.group === alpha && r.sub === member.sub,
+  );
+  assert.equal(founderHandled?.status, "Approved");
+  assert.equal(founderHandled?.decidedByEmail, sub.email);
   await group(member, alpha);
   const root = "groups/" + alpha + "/events";
   await checked(sub, root + "/demo/create", {

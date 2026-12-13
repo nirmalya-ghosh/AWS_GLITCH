@@ -327,6 +327,20 @@ function createCommunity({
         verified = profile?.email === user.email;
       }
       if (!verified) return { verified: false, email: user.email };
+      const leadFor = (group) => {
+        const list = Array.isArray(group.managers) ? group.managers : [];
+        const preferred =
+          (group.leadSub && list.includes(group.leadSub) && group.leadSub) ||
+          list.find((id) => rows.get("USER#" + id)?.role === "Sub-Treasurer") ||
+          list[0];
+        if (!preferred) return null;
+        const u = rows.get("USER#" + preferred);
+        return {
+          sub: preferred,
+          label: u?.displayName || u?.email || preferred,
+          role: u?.role || null,
+        };
+      };
       const groups = [...rows.values()]
         .filter((r) => r.SK.startsWith("GROUP#"))
         .map((group) => {
@@ -343,16 +357,27 @@ function createCommunity({
             archived: group.archived,
             allowed,
             manager,
+            leadManager: leadFor(group),
             ...(manager ? { managers: group.managers } : {}),
           };
         })
         .filter((g) => !g.archived || g.manager);
-      const requests = [...rows.values()].filter(
-        (r) =>
-          r.SK.startsWith("REQUEST#") &&
-          (r.sub === user.sub ||
-            groups.some((g) => g.id === r.group && g.manager)),
-      );
+      const requests = [...rows.values()]
+        .filter(
+          (r) =>
+            r.SK.startsWith("REQUEST#") &&
+            (r.sub === user.sub ||
+              groups.some((g) => g.id === r.group && g.manager)),
+        )
+        .map((r) => ({
+          ...r,
+          ...(r.decidedBy
+            ? {
+                decidedByEmail:
+                  rows.get("USER#" + r.decidedBy)?.email || r.decidedBy,
+              }
+            : {}),
+        }));
       const admin = profile.role === "Main Treasurer";
       const relevant = admin
         ? [...rows.values()].filter((r) => r.SK.startsWith("USER#"))
@@ -511,6 +536,7 @@ function createCommunity({
           name: text(body.name),
           description: text(body.description, 500),
           managers: [user.sub],
+          leadSub: user.sub,
           archived: false,
         }),
         audit(user.sub, "Group created", id, user.sub),
@@ -575,12 +601,28 @@ function createCommunity({
             .filter((r) => r.SK.startsWith("HISTORY#") && r.group === groupId)
             .sort((a, b) => b.timestamp.localeCompare(a.timestamp))
         : undefined;
+      const leadId =
+        (a.group.leadSub &&
+          a.group.managers?.includes(a.group.leadSub) &&
+          a.group.leadSub) ||
+        a.group.managers?.find(
+          (id) => rows.get("USER#" + id)?.role === "Sub-Treasurer",
+        ) ||
+        a.group.managers?.[0];
+      const leadUser = leadId ? rows.get("USER#" + leadId) : null;
       return {
         group: {
           id: a.group.id,
           name: a.group.name,
           description: a.group.description,
           archived: a.group.archived,
+          leadManager: leadId
+            ? {
+                sub: leadId,
+                label: leadUser?.displayName || leadUser?.email || leadId,
+                role: leadUser?.role || null,
+              }
+            : null,
         },
         manager: a.manager,
         members,
@@ -709,6 +751,13 @@ function createCommunity({
         );
       } else if (op === "manage-group") {
         if (!main) fail(403, "Main Treasurer required");
+        const leadSub = body.leadSub ? String(body.leadSub).trim() : "";
+        if (
+          leadSub &&
+          (!validId(leadSub) ||
+            !roles.slice(1).includes(rows.get("USER#" + leadSub)?.role))
+        )
+          fail(400, "Select a valid lead Sub-Treasurer or Treasurer");
         if (
           typeof body.archived !== "boolean" ||
           !Array.isArray(body.managers) ||
@@ -720,13 +769,21 @@ function createCommunity({
           )
         )
           fail(400, "Select valid manager accounts");
-        const managers = [...new Set(body.managers)];
+        const rawManagers = [...new Set(body.managers)];
+        const managers = leadSub
+          ? [leadSub, ...rawManagers.filter((id) => id !== leadSub)]
+          : rawManagers;
         await save(
           snapshot,
           {
             Put: {
               TableName,
-              Item: { ...group, managers, archived: body.archived },
+              Item: {
+                ...group,
+                managers,
+                leadSub: leadSub || managers[0] || "",
+                archived: body.archived,
+              },
             },
           },
           audit(
