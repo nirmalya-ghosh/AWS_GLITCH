@@ -122,6 +122,7 @@ resource("Handler", "AWS::Lambda::Function", {
   Runtime: "nodejs22.x",
   Handler: "index.handler",
   Timeout: 15,
+  MemorySize: 256,
   Code: { ZipFile: buildHandler() },
   Environment: {
     Variables: {
