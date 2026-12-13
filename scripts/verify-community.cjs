@@ -230,6 +230,14 @@ async function verify() {
   const csv = closeoutRes.csv;
   assert.equal(closeoutRes.approvedCount, 1);
   assert.equal(closeoutRes.approvedTotalPaise, 200000);
+  const csvLines = csv.split(/\r\n/);
+  assert.equal(csvLines.length - 1, closeoutRes.approvedCount);
+  const csvTotalPaise = csvLines.slice(1).reduce((sum, line) => {
+    const cols = line.match(/"([^"]*(?:""[^"]*)*)"/g) || [];
+    const inr = Number((cols[1] || "").replace(/^"|"$/g, ""));
+    return sum + Math.round(inr * 100);
+  }, 0);
+  assert.equal(csvTotalPaise, end.budget.budgetPaise - end.budget.remainingPaise);
   assert.match(csv, /"Mandatory safety permit","2000\.00","sub@example\.test"/);
   assert.doesNotMatch(csv, /Optional souvenirs|live-demo\//);
   assert.equal((await event(member, root + "/demo/closeout")).status, 403);

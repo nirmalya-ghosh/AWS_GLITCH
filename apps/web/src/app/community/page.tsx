@@ -1403,8 +1403,8 @@ export default function Community() {
                         ) : (
                           <>
                             <p className="desk-warning">
-                              The receipt bytes match a submitted version of
-                              another claim in this group.
+                              Exact file match — the receipt bytes match a
+                              submitted version of another claim in this group.
                             </p>
                             <ul>
                               {desk.matches.map((match) => (
@@ -1468,19 +1468,28 @@ export default function Community() {
                               why approval is appropriate.
                             </label>
                           )}
-                          {desk.eligible && desk.projectedPaise !== null && (
-                            <p
-                              className={
-                                desk.projectedPaise < 0
-                                  ? "desk-warning"
-                                  : "desk-estimate"
-                              }
-                            >
-                              {money(desk.availablePaise)} available. Approving
-                              this {money(desk.claim.amountPaise)} claim would
-                              leave {money(desk.projectedPaise)}.
-                            </p>
-                          )}
+                          {desk.claim.status === "Pending" &&
+                            desk.projectedPaise !== null && (
+                              <p
+                                className={
+                                  desk.projectedPaise < 0
+                                    ? "desk-warning"
+                                    : "desk-estimate"
+                                }
+                              >
+                                {money(desk.availablePaise)} available.{" "}
+                                {desk.projectedPaise < 0
+                                  ? "Approving this " +
+                                    money(desk.claim.amountPaise) +
+                                    " claim would exceed the budget by " +
+                                    money(-desk.projectedPaise)
+                                  : "Approving this " +
+                                    money(desk.claim.amountPaise) +
+                                    " claim would leave " +
+                                    money(desk.projectedPaise)}
+                                .
+                              </p>
+                            )}
                           <button disabled={busy}>Save decision</button>
                         </Form>
                       )}
