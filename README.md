@@ -16,15 +16,20 @@
 
 1. [Problem Statement & Guardrails](#1-problem-statement--guardrails)
 2. [Website Experience & End-to-End User Workflow](#2-website-experience--end-to-end-user-workflow)
-3. [System Architecture & Auth Topology](#3-system-architecture--auth-topology)
-4. [Backend Mechanism Functions & Transaction Flows](#4-backend-mechanism-functions--transaction-flows)
-   - [4.1 Community Onboarding, Role Guards & Gmail API OTP Flow](#41-community-onboarding-role-guards--gmail-api-otp-flow)
-   - [4.2 Live Claim Lifecycle, SHA-256 Receipt Vault, Naive Bayes Ranking & Atomic Approvals](#42-live-claim-lifecycle-sha-256-receipt-vault-naive-bayes-ranking--atomic-approvals)
-   - [4.3 Backend Function & API Route Reference](#43-backend-function--api-route-reference)
-   - [4.4 DynamoDB Single-Table Key Schema](#44-dynamodb-single-table-key-schema)
-5. [Extended AWS Serverless Stack (CDK, Step Functions, Bedrock & Athena)](#5-extended-aws-serverless-stack-cdk-step-functions-bedrock--athena)
-6. [2-Minute Judge Walkthroughs](#6-2-minute-judge-walkthroughs)
-7. [Deployment, Verification & Local Development](#7-deployment-verification--local-development)
+3. [Page-by-Page & Function-by-Function Website Reference](#3-page-by-page--function-by-function-website-reference)
+   - [3.1 Global Navigation, Modals & Shared Controls](#31-global-navigation-modals--shared-controls)
+   - [3.2 Public Live AWS Demo & Offline Rehearsal Pages (`/`)](#32-public-live-aws-demo--offline-rehearsal-pages-)
+   - [3.3 Authenticated Community Workspace Pages (`/community/`)](#33-authenticated-community-workspace-pages-community)
+   - [3.4 Extended Monorepo Enterprise UI (`APP_MODE=local`)](#34-extended-monorepo-enterprise-ui-app_modelocal)
+4. [System Architecture & Auth Topology](#4-system-architecture--auth-topology)
+5. [Backend Mechanism Functions & Transaction Flows](#5-backend-mechanism-functions--transaction-flows)
+   - [5.1 Community Onboarding, Role Guards & Gmail API OTP Flow](#51-community-onboarding-role-guards--gmail-api-otp-flow)
+   - [5.2 Live Claim Lifecycle, SHA-256 Receipt Vault, Naive Bayes Ranking & Atomic Approvals](#52-live-claim-lifecycle-sha-256-receipt-vault-naive-bayes-ranking--atomic-approvals)
+   - [5.3 Backend Function & API Route Reference](#53-backend-function--api-route-reference)
+   - [5.4 DynamoDB Single-Table Key Schema](#54-dynamodb-single-table-key-schema)
+6. [Extended AWS Serverless Stack (CDK, Step Functions, Bedrock & Athena)](#6-extended-aws-serverless-stack-cdk-step-functions-bedrock--athena)
+7. [2-Minute Judge Walkthroughs](#7-2-minute-judge-walkthroughs)
+8. [Deployment, Verification & Local Development](#8-deployment-verification--local-development)
 
 ---
 
@@ -120,7 +125,68 @@ flowchart TB
 
 ---
 
-## 3. System Architecture & Auth Topology
+## 3. Page-by-Page & Function-by-Function Website Reference
+
+Every route and section in Club Treasury opens on its own focused view (synced via URL query parameters so judges and members can deep-link or use browser back/forward cleanly).
+
+### 3.1 Global Navigation, Modals & Shared Controls
+
+| UI Element | Source | Exact Functions & Behavior |
+|---|---|---|
+| **Sticky Glassmorphic Masthead** | `LiveLedger.tsx`, `community/page.tsx` | Displays the Sovereign Emerald Club Treasury crest (`icon.svg`), route switcher (**Community workspace** ↔ **Practice and existing demo**), **How it works** button, and **GitHub** repo badge. |
+| **Locked Guide Modal (`How it works`)** | `HowItWorksModal.tsx` | Opens a focus-trapped, `inert`-backed full walkthrough modal blocking accidental clicks on underlying forms until closed via `Esc` or **Close guide & return to workspace**. Summarizes all guardrails, sample filenames, and quick credentials. |
+| **GitHub Repository Badge** | `GitHubRepoLink.tsx` | Renders the Octocat symbol + link to `https://github.com/nirmalya-ghosh/AWS_GLITCH` in both site headers and inside the `How it works` modal footer. |
+| **Receipt Upload & Preview Control** | `ReceiptFileField.tsx` | Shows `PDF, PNG, JPG/JPEG, or TXT` and `1 MB (1 MiB)` limits before upload; validates client-side before sending; displays attached filename + size with inline **Preview** (image/PDF/TXT), **Download**, and **Remove**; surfaces clear **"Your claim was not saved"** errors if validation or S3 upload fails. |
+
+---
+
+### 3.2 Public Live AWS Demo & Offline Rehearsal Pages (`/`)
+
+Implemented in [`apps/web/src/components/LiveLedger.tsx`](apps/web/src/components/LiveLedger.tsx):
+
+| Page / Section (`?section=`) | Available Roles | Functions & Controls on That Page |
+|---|---|---|
+| **Sign-In & Judge Role Chooser** | Unauthenticated | Role quick-pick pills (`treasurer`, `member`, `reviewer-a`, `reviewer-b`), single public judge password input (`CodeQuest#2026`) with show/hide toggle, pre-targeted event indicator, Cognito `USER_PASSWORD_AUTH` login, and **Or open offline practice simulation (no sign-in)**. |
+| **Offline Practice Simulation** | Local Judge (`judge` / `CodeQuestDemo`) | Zero-backend browser rehearsal with a ₹3,000.00 meter, **`Mandatory safety permit`** (₹2,000.00), **`Optional souvenir gifts`** (₹2,000.00), priority enforcement, **Reset demo**, and **Exit demo**. |
+| **Toolbar Controls** | All authenticated roles | **Assigned event** switcher (`Campus TechFest — Judge Demo` and `Campus TechFest — Fresh Replay`), **Copy demo link** (`?event=...&section=review&claim=...`), **Refresh ledger**, and **Sign out**. |
+| **`overview` (`Budget overview`)** | All authenticated roles | **Next Action** hero card (`Reply to clarification` or `Submit expense` for `Member`; `Review next claim` straight into Review Desk for `Approver`/`Treasurer`), **Copy demo link**, live **Budget / Remaining / Pending claims** cards, and 1-click page navigation cards. |
+| **`submit` (`Submit a claim`)** | `Member` | Create a new claim with description, purpose, optional deadline, INR amount (stored in integer paise), and optional `ReceiptFileField` upload to private Sydney S3 with automatic server SHA-256 hashing. |
+| **`claims` (`Claims`)** | All authenticated roles | Lists event claims with status pills, reviewer feedback notes, private S3 **Download receipt**, **Open Review Desk** (reviewers/treasurers), inline **Send clarification** + replacement `ReceiptFileField` (`Member` when status is `Clarification requested`), or quick approve/clarify/reject controls. |
+| **`priorities` (`Event funding order`)** | `Treasurer`, `Approver` | Displays `rankWork()` output (`priority.cjs`): Naive Bayes operational importance score, deadline urgency points, integer-paise amount, and greedy `Fund` vs `Defer` cutoff against remaining balance. |
+| **`review` (`Treasurer Review Desk`)** | `Treasurer`, `Approver` | Auto-opens on `?section=review&claim=...`; displays server-calculated `Allocated`, `Approved`, `Pending`, `Available`, `Other pending` stats; shows live private S3 PDF/image/TXT receipt preview + download; shows **Exact file matches** + required acknowledgement checkbox; displays projected balance next to **Approve funding**; supports **Request clarification** / **Reject**; and renders the claim's immutable `AUDIT#` timeline. |
+| **`controls` (`Treasurer controls`)** | `Treasurer` | Expandable forms to **Create an event**, **Manage assigned accounts** (`members` / `approvers` usernames), **Adjust event budget** (blocked with `400` if below spent amount), inspect cross-event **Club funding priorities**, and download formula-safe **`event-closeout.csv`**. |
+| **`history` (`Decision history`)** | All authenticated roles | Chronological feed of every `AUDIT#` record for the active event (creation, access edits, budget changes, submissions, clarifications, duplicate-acknowledged approvals, rejections). |
+
+---
+
+### 3.3 Authenticated Community Workspace Pages (`/community/`)
+
+Implemented in [`apps/web/src/app/community/page.tsx`](apps/web/src/app/community/page.tsx):
+
+| Page / View (`?section=`) | Available Roles | Functions & Controls on That Page |
+|---|---|---|
+| **Google Sign-In (`Continue with Google`)** | Unauthenticated | Initiates Cognito Hosted UI OAuth 2.0 + PKCE (`S256`) login against Google (`openid email profile`). |
+| **Email Verification (`Verify your email`)** | Non-founder unverified users | Automatically requests a 6-digit OTP via **Gmail API** (`nirmalyaghosh2127@gmail.com`); displays masked destination email (`pi***t@gmail.com`), explicit status banner (`sending` / `sent` / `error`), live **60s resend countdown**, and single-use 6-digit verification form. *(Founder auto-verifies without OTP.)* |
+| **Role Selection (`Choose your role`)** | Verified users without a role | Allows picking `Member` (instant activation) or requesting `Sub-Treasurer` / `Main Treasurer` (saved as `roleRequest` awaiting Main Treasurer approval). |
+| **Notices Bar (`Member notices & next actions`)** | Users with unread `NOTICE#` items | Displays alerts for `JOIN_APPROVED`, `JOIN_REJECTED`, `ROLE_UPDATED`, `GROUP_ARCHIVED`, and `GROUP_DELETED` with 1-click **Open group** / **Open My profile** / **Acknowledge & dismiss** actions. |
+| **`oversight` (`Club oversight`)** | `Main Treasurer` | Home screen featuring a top **Next action** card (highest overspend-risk group where `pending > available`, or oldest unresolved claim/request); **Action queue** (approve/decline Sub-Treasurer applications + join/transfer requests); **Oldest unresolved claims** with wait age & direct Review Desk links; per-group budget comparison cards (Allocated, Approved, Pending, Available, lead Sub-Treasurer, >= 80% burn alerts); **Role approvals and changes**; and **Club administration history**. |
+| **`groups` (`Club groups`)** | All verified users | Home screen for `Member` and `Sub-Treasurer`. Shows role **Next action** card (`Reply to clarification` / `Submit expense` for Members; `Review next claim` / `Handle join requests` for Sub-Treasurers), **Assigned group join & transfer queue** (for Sub-Treasurers), **Create a group** form (for treasurers), **Active group** selector, and browsable club groups with additional join or atomic transfer request forms. |
+| **`profile` (`My profile & role`)** | All verified users | Update **Display name**, **Department or club role**, and **Bio / Responsibilities** (`update-profile`), and allow `Member` accounts to submit a reasoned **Sub-Treasurer promotion** application (`request-role`) or inspect approval status. |
+| **`group` (`<Group> · Events`)** | Approved Members & Managers | Shows lead Sub-Treasurer/Manager and **Archived group (read-only mode)** banner when archived. Event directory lists remaining/pending balances, category totals, oldest pending dates, and **Open ledger**. Managers also see: **Managers and archive settings** (`Main Treasurer` assigns `leadSub` & `managers`), **Archive group (default way to close)** / **Reopen active group**, **Permanent deletion (empty groups only)** (disabled when events, claims, receipts, memberships, or requests exist), **Membership requests** (pending + handled decisions with decider email & reason), **Group members** access removal, **Group administration history**, and **Create event**. |
+| **`ledger` (`<Event> · Claims & priorities`)** | Approved Members & Managers | Shows `Allocated`, `Remaining`, `Spent` cards; Member **Submit a new claim** CTA; Manager **Funding priorities**, **Adjust event allocation** (active groups only), and **Export approved expenses CSV** (works read-only even on archived groups); plus event claims with **Open Review Desk**, **Download receipt**, and Member clarification reply + replacement `ReceiptFileField`. |
+| **`submit` (`Submit a claim`)** | Active-group `Member` | Submit a claim (`title`, `amount`, `category`, `purpose`, `deadline`, `ReceiptFileField` with upfront rules, preview, download, and explicit not-saved error clarity). Redirects automatically to `ledger` if group is archived. |
+| **`review` (`Review Desk`)** | Group `Manager` (`Main Treasurer` / assigned `Sub-Treasurer`) | Group-scoped Review Desk with server integer-paise breakdown (`Allocated`, `Approved`, `Pending`, `Available`, `Other pending`), estimated post-approval balance, private S3 receipt viewer + download, group-isolated **Exact file matches** links, `UNCHECKED_LEGACY` flags, duplicate acknowledgement checkbox, decision selector (`Request clarification`, `Reject`, `Approve funding` when eligible & unarchived), and claim timeline. |
+| **`history` (`Decision history`)** | Approved Members & Managers | Full immutable `AUDIT#` history timeline for the active event. |
+
+---
+
+### 3.4 Extended Monorepo Enterprise UI (`APP_MODE=local`)
+
+When run locally via `npm run dev` (without `NEXT_PUBLIC_LIVE_LEDGER=1`), [`apps/web/src/app/page.tsx`](apps/web/src/app/page.tsx) mounts the extended multi-tab command center backed by Step Functions, KMS Payout Vault simulation, Bedrock extraction, and Athena analytics mocks across: [`BudgetCommandCenter.tsx`](apps/web/src/components/BudgetCommandCenter.tsx), [`ClaimWizard.tsx`](apps/web/src/components/ClaimWizard.tsx), [`MemberTracker.tsx`](apps/web/src/components/MemberTracker.tsx), [`ApprovalWorkbench.tsx`](apps/web/src/components/ApprovalWorkbench.tsx), [`PayoutVaultView.tsx`](apps/web/src/components/PayoutVaultView.tsx), [`ReportsAthenaStudio.tsx`](apps/web/src/components/ReportsAthenaStudio.tsx), and [`AuditLedgerView.tsx`](apps/web/src/components/AuditLedgerView.tsx).
+
+---
+
+## 4. System Architecture & Auth Topology
 
 The live production deployment separates **public judge demo credentials** from **authenticated community federation** inside [`scripts/live-stack.mjs`](scripts/live-stack.mjs):
 
@@ -129,9 +195,9 @@ The live production deployment separates **public judge demo credentials** from 
 
 ---
 
-## 4. Backend Mechanism Functions & Transaction Flows
+## 5. Backend Mechanism Functions & Transaction Flows
 
-### 4.1 Community Onboarding, Role Guards & Gmail API OTP Flow
+### 5.1 Community Onboarding, Role Guards & Gmail API OTP Flow
 
 [`services/live/community.cjs`](services/live/community.cjs) and [`services/live/handler.cjs`](services/live/handler.cjs) manage identity verification, email changes, role approvals, and group transfers without ever trusting client-supplied role flags.
 
@@ -182,7 +248,7 @@ sequenceDiagram
 
 ---
 
-### 4.2 Live Claim Lifecycle, SHA-256 Receipt Vault, Naive Bayes Ranking & Atomic Approvals
+### 5.2 Live Claim Lifecycle, SHA-256 Receipt Vault, Naive Bayes Ranking & Atomic Approvals
 
 Every event ledger operation flows through `handle(e, context)` in [`services/live/handler.cjs`](services/live/handler.cjs), pairing server-side receipt fingerprinting with deterministic ranking and strict optimistic concurrency control.
 
@@ -230,7 +296,7 @@ flowchart TD
 
 ---
 
-### 4.3 Backend Function & API Route Reference
+### 5.3 Backend Function & API Route Reference
 
 #### Live & Community Lambda ([`services/live/handler.cjs`](services/live/handler.cjs), [`community.cjs`](services/live/community.cjs), [`priority.cjs`](services/live/priority.cjs))
 
@@ -254,7 +320,7 @@ flowchart TD
 
 ---
 
-### 4.4 DynamoDB Single-Table Key Schema
+### 5.4 DynamoDB Single-Table Key Schema
 
 Table: `club-treasury` (`PK` String, `SK` String — strongly consistent reads + `TransactWriteCommand`)
 
@@ -271,7 +337,7 @@ Table: `club-treasury` (`PK` String, `SK` String — strongly consistent reads +
 
 ---
 
-## 5. Extended AWS Serverless Stack (CDK, Step Functions, Bedrock & Athena)
+## 6. Extended AWS Serverless Stack (CDK, Step Functions, Bedrock & Athena)
 
 In addition to the lean Sydney live-stack deployed for public Track 6 judging, the repository includes the complete enterprise monorepo in [`packages/shared`](packages/shared), [`services/api`](services/api), [`infra`](infra), and [`apps/web/src/components`](apps/web/src/components) supporting dual-mode (`APP_MODE=local | aws`) execution:
 
@@ -296,7 +362,7 @@ flowchart LR
 
 ---
 
-## 6. 2-Minute Judge Walkthroughs
+## 7. 2-Minute Judge Walkthroughs
 
 ### Path A: Public Live AWS Demo (`/` — Zero Setup, Real Sydney AWS)
 
@@ -315,7 +381,7 @@ flowchart LR
 
 ---
 
-## 7. Deployment, Verification & Local Development
+## 8. Deployment, Verification & Local Development
 
 ### Prerequisites
 
