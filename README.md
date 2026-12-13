@@ -14,6 +14,8 @@
 
 ## Current deployment
 
+**Email verification:** The OTP is sent to the email address you used to sign in. If it does not appear in your inbox, check that same email account’s **Spam** or **Junk** folder.
+
 - [Event Workspace](https://aws-glitch-treasury.vercel.app/) is the browser-based judge sandbox. Choose Member, Sub-Treasurer, or Main Treasurer, then load a pre-seeded scenario or start from scratch.
 - [Community Workspace](https://aws-glitch-treasury.vercel.app/community/) is the AWS-backed workspace for Google sign-in, group access, claims and decisions.
 - **How it works → Ask the AI guide** uses Gemini Nano on compatible Chrome devices. It answers questions about the product guide, roles, claims and approvals. The first use may download the model. The assistant has no access to workspace records or decision actions. [Chrome Prompt API](https://developer.chrome.com/docs/ai/prompt-api)

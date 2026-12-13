@@ -2642,22 +2642,17 @@ iframe.desk-receipt {
     text-align: center;
   }
   .live .page-nav {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
-    scroll-snap-type: x proximity;
-    scrollbar-width: none;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     padding: 8px;
     gap: 7px;
   }
-  .live .page-nav::-webkit-scrollbar {
-    display: none;
-  }
   .live .page-nav button {
-    flex: 0 0 auto;
-    white-space: nowrap;
-    scroll-snap-align: start;
-    padding: 8px 14px;
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.25;
+    padding: 8px;
   }
   .live .tools > label {
     flex: 1 1 100%;
@@ -2665,16 +2660,58 @@ iframe.desk-receipt {
   .live .overview-cards,
   .workspace .workspace-cards,
   .how-modal-dialog .guide-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .live .section-page,
+  .live .workspace-bar,
+  .live .workspace-cards article,
+  .live .entry > div,
+  .live .review-desk article,
+  .how-modal-dialog {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .live textarea,
+  .how-modal-dialog input {
+    font-size: 16px;
+  }
+  .live .section-page-head,
+  .live .next-action-card,
+  .live .claim-actions,
+  .notif-head-actions {
+    flex-wrap: wrap;
+  }
+  .live .receipt-attached-actions a,
+  .notif-modal-dialog .notif-actions .notif-btn,
+  .notif-modal-dialog .notif-head-actions button,
+  .how-modal-dialog .guide-grid a,
+  .how-modal-close {
+    min-height: 44px;
+  }
+  .how-modal-dialog .guide-grid a {
+    display: inline-flex;
+    align-items: center;
+  }
+  #treasury-ai-question {
+    display: block;
+    width: 100%;
+    min-height: 44px;
+    margin: 6px 0 8px;
+    padding: 8px;
+    border: 1px solid #529580;
+    border-radius: 8px;
+    background: #071d16;
+    color: #ecfdf5;
   }
   .how-modal-backdrop {
     padding: 8px;
     padding-bottom: max(8px, env(safe-area-inset-bottom));
   }
   .how-modal-dialog {
-    max-height: 92dvh;
+    max-height: calc(100dvh - 16px - env(safe-area-inset-bottom));
     border-radius: 18px;
     padding: 16px;
+    overscroll-behavior: contain;
   }
   .how-modal-head {
     flex-wrap: wrap;
@@ -2708,7 +2745,7 @@ iframe.desk-receipt {
     padding: 18px;
   }
   .live .metrics {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 10px;
   }
   .live .metrics article {
@@ -2718,16 +2755,21 @@ iframe.desk-receipt {
     font-size: 21px;
   }
   .desk-stats {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 8px;
   }
   .desk-stats div:last-child {
     grid-column: 1 / -1;
   }
-  .desk-receipt,
+  .desk-receipt {
+    max-height: min(320px, 55dvh);
+  }
   iframe.desk-receipt {
-    max-height: 240px;
-    height: 240px;
+    height: min(320px, 55dvh);
+  }
+  .live .claim-actions > button,
+  .notif-modal-dialog .notif-actions > button {
+    flex: 1 1 125px;
   }
   .live .otp-input {
     font-size: 20px;

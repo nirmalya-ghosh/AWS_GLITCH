@@ -171,79 +171,23 @@ export function HowItWorksModal({ open, onClose }: HowItWorksModalProps) {
           </article>
         </div>
 
-        <div className="guide-table-wrap">
-          <table className="guide-table">
-            <thead>
-              <tr>
-                <th>Surface</th>
-                <th>How Judges Access It</th>
-                <th>What It Demonstrates</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td>
-                  <b>Live Demo Ledger (/)</b>
-                </td>
-                <td>
-                  Enter username (<code>treasurer</code>, <code>member</code>,{" "}
-                  <code>reviewer-a</code>, or <code>reviewer-b</code>) + single
-                  public password <code>CodeQuest#2026</code>
-                </td>
-                <td>
-                  Real AWS Cognito + API Gateway + DynamoDB + S3 flow: separate
-                  pages for Overview, Submit Claim, Claims, Funding Order,
-                  Review Desk, Treasurer Controls, and Decision History.
-                </td>
-              </tr>
-              <tr>
-                <td>
-                  <b>Offline Simulation (/)</b>
-                </td>
-                <td>
-                  Click <b>Or open offline practice simulation</b> (no login)
-                </td>
-                <td>
-                  Browser-only ₹3,000 budget rehearsal showing safety permit
-                  priority and insufficient-funds blocking.
-                </td>
-              </tr>
-              <tr>
-                <td>
-                  <b>Community Workspace (/community/)</b>
-                </td>
-                <td>
-                  <a href="/community/">Open /community/</a> and click{" "}
-                  <b>Continue with Google</b> + Email OTP
-                </td>
-                <td>
-                  Google sign-in, email verification, Main Treasurer club oversight,
-                  Sub-Treasurer group creation, read-only group archival (with
-                  deletion reserved for empty groups), join &amp; transfer
-                  approvals, Review Desk, and Closeout CSV.
-                </td>
-              </tr>
-            </tbody>
-          </table>
+        <div className="guide-grid">
+          <article>
+            <h3>Event Workspace</h3>
+            <p>Choose a persona and load the pre-seeded scenario or start with an empty workspace. Practice submitting and reviewing claims, approving join requests, and checking budgets.</p>
+            <a href="/">Open Event Workspace</a>
+          </article>
+          <article>
+            <h3>Community Workspace</h3>
+            <p>Sign in with Google and verify your email if prompted. Join a group to submit claims or use your treasurer access to manage requests, receipts, and decisions.</p>
+            <a href="/community/">Open Community Workspace</a>
+          </article>
         </div>
 
         <p className="guide-hint">
-          <b>2-Minute Judge Test Script:</b> (1) Open the pre-seeded{" "}
-          <b>Campus TechFest — Judge Demo</b> event (or switch to{" "}
-          <b>Campus TechFest — Fresh Replay</b> for a clean rerun), sign in as{" "}
-          <code>reviewer-a</code> or <code>treasurer</code> with{" "}
-          <code>CodeQuest#2026</code>, or click <b>Copy demo link</b> to share
-          a direct link to the Review Desk. (2) Inspect the two ₹2,000 pending
-          claims (<b>Mandatory safety permit</b> with{" "}
-          <code>safety-permit-receipt.pdf</code> and{" "}
-          <b>Optional souvenir gifts</b> with{" "}
-          <code>souvenir-gifts-receipt.pdf</code>) against the ₹3,000 balance
-          (projected ₹1,000 remaining). (3) Approve the highest-ranked claim as{" "}
-          <code>treasurer</code> (or test duplicate SHA-256 matching by
-          re-uploading <code>safety-permit-receipt.pdf</code> as{" "}
-          <code>safety-permit-copy.pdf</code> as <code>member</code>). (4)
-          Export <b>approved expenses CSV</b> from <b>Treasurer Controls</b> and
-          confirm only the single approved claim appears.
+          <b>Try the demo.</b> Load the pre-seeded scenario as Main Treasurer.
+          Open Notifications to review a pending request. Then switch to Member
+          to see the result or submit a claim.
         </p>
 
         <TreasuryAiHelp />
