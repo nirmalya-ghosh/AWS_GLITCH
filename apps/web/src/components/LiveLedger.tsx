@@ -19,11 +19,39 @@ type Claim = {
   amountPaise: number;
   status: string;
   receiptKey?: string;
+  reason?: string;
+  purpose?: string;
+  deadline?: string;
+};
+type Priority = {
+  id: string;
+  eventName?: string;
+  title: string;
+  reason: string;
+  score: number;
+  amountPaise: number;
+  fund: boolean;
 };
 type Ledger = {
-  budget: { budgetPaise: number; remainingPaise: number };
+  role: string;
+  ranking: Priority[];
+  budget: {
+    version: number;
+    name: string;
+    members?: string[];
+    approvers?: string[];
+    budgetPaise: number;
+    remainingPaise: number;
+  };
   claims: Claim[];
-  audit: { claimId: string; timestamp: string; approver: string }[];
+  audit: {
+    SK: string;
+    action: string;
+    reason?: string;
+    claimId?: string;
+    timestamp: string;
+    approver: string;
+  }[];
 };
 export default function LiveLedger() {
   const [event, setEvent] = useState(""),
@@ -33,7 +61,12 @@ export default function LiveLedger() {
     [msg, say] = useState("");
   const [showPassword, show] = useState(false);
   const [account, chooseAccount] = useState("judge");
-  const [preview, openPreview] = useState(false), [winner, approvePreview] = useState("");
+  const [preview, openPreview] = useState(false),
+    [winner, approvePreview] = useState("");
+  const [directory, setDirectory] = useState<{ id: string; name: string }[]>(
+    [],
+  );
+  const [portfolio, setPortfolio] = useState<Priority[]>([]);
   const groups: string[] = token
     ? JSON.parse(
         atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")),
@@ -46,9 +79,9 @@ export default function LiveLedger() {
     );
     login(sessionStorage.getItem("treasury-token") || "");
   }, []);
-  async function request(path = "", body?: object) {
+  async function request(path = "", body?: object, target = event) {
     const r = await fetch(
-      base + "/events/" + encodeURIComponent(event) + path,
+      base + "/events/" + encodeURIComponent(target) + path,
       {
         method: body ? "POST" : "GET",
         headers: {
@@ -82,14 +115,42 @@ export default function LiveLedger() {
     }
   }
   useEffect(() => {
-    if (token && event) void run(async () => set(await request()));
+    let active = true;
+    if (token && event)
+      void run(async () => {
+        const { events } = await request("", undefined, "_directory");
+        if (!active) return;
+        setDirectory(events);
+        setPortfolio([]);
+        if (!events.some((x: { id: string }) => x.id === event)) {
+          set(undefined);
+          if (events.length) setEvent(events[0].id);
+          else say("No assigned events. Ask the treasurer for access.");
+          return;
+        }
+        const result = await request();
+        if (active) set(result);
+        if (result.role === "Treasurer") {
+          const plan = await request("/portfolio");
+          if (active) setPortfolio(plan.ranking);
+        }
+      });
+    return () => {
+      active = false;
+    };
   }, [token, event]);
   async function signin(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
     if (f.get("user") === "judge") {
-      if (f.get("password") !== "CodeQuestDemo") { say("Use the public demo password: CodeQuestDemo"); return; }
-      say(""); approvePreview(""); openPreview(true); return;
+      if (f.get("password") !== "CodeQuestDemo") {
+        say("Use the public demo password: CodeQuestDemo");
+        return;
+      }
+      say("");
+      approvePreview("");
+      openPreview(true);
+      return;
     }
     await run(async () => {
       const r = await fetch(
@@ -104,7 +165,10 @@ export default function LiveLedger() {
             AuthFlow: "USER_PASSWORD_AUTH",
             ClientId: client,
             AuthParameters: {
-              USERNAME: f.get("user"),
+              USERNAME:
+                f.get("user") === "other"
+                  ? String(f.get("username") || "").trim()
+                  : f.get("user"),
               PASSWORD: f.get("password"),
             },
           }),
@@ -123,20 +187,40 @@ export default function LiveLedger() {
     });
   }
   const pending = ledger?.claims.filter((c) => c.status === "Pending") || [];
-  async function approve(ids: string[]) {
+  async function mutate(path: string, fields: object) {
     await run(async () => {
-      const outcomes = await Promise.allSettled(
-        ids.map((id) => request("/claims/" + id + "/approve", {})),
-      );
-      set(await request());
-      say(
-        outcomes
-          .map((o) =>
-            o.status === "fulfilled" ? "Approval committed" : o.reason.message,
-          )
-          .join(" · "),
-      );
+      const next = await request(path, {
+        ...fields,
+        version: ledger?.budget.version,
+      });
+      set(next);
+      if (next.role === "Treasurer")
+        setPortfolio((await request("/portfolio")).ranking);
+      say("Ledger updated.");
     });
+  }
+  function ranking(list: Priority[]) {
+    return list.length ? (
+      <ol>
+        {list.map((r, i) => (
+          <li className="entry" key={r.id}>
+            <div>
+              <b>
+                {i + 1}. {r.title}
+              </b>
+              <p>
+                {r.eventName} · {r.reason} · Score {r.score}
+              </p>
+            </div>
+            <span>
+              {money(r.amountPaise)} · {r.fund ? "Fund" : "Defer"}
+            </span>
+          </li>
+        ))}
+      </ol>
+    ) : (
+      <p>No pending work.</p>
+    );
   }
   return (
     <main className="live">
@@ -154,10 +238,70 @@ export default function LiveLedger() {
       {!event ? (
         <p role="status">Opening workspace…</p>
       ) : preview ? (
-        <section><small>PUBLIC JUDGE DEMO · LOCAL SIMULATION</small><h1>Reimbursement ledger</h1><p>Try approving a fictional expense against a ₹3,000 budget. Changes apply only to this rehearsal.</p>
-        <div className="metrics"><article><small>Event budget</small><strong>{money(300000)}</strong></article><article><small>Remaining</small><strong>{money(winner ? 100000 : 300000)}</strong></article></div>
-        {["Workshop supplies","Stage materials"].map(title=><article className="entry" key={title}><div><b>{title}</b><p>{money(200000)} · {winner===title?"Approved":"Pending"}</p></div><button disabled={winner===title} onClick={()=>{if(winner){say("Insufficient funds. Claim remains pending.");return;}approvePreview(title);say("Approval recorded in this rehearsal.");}}>Approve</button></article>)}
-        <p role="status">{msg}</p><div className="tools"><button onClick={()=>{approvePreview("");say("");}}>Reset demo</button><button onClick={()=>{openPreview(false);say("");}}>Exit demo</button></div></section>
+        <section>
+          <small>PUBLIC JUDGE DEMO · LOCAL SIMULATION</small>
+          <h1>Reimbursement ledger</h1>
+          <p>
+            Try approving a fictional expense against a ₹3,000 budget. Changes
+            apply only to this rehearsal.
+          </p>
+          <div className="metrics">
+            <article>
+              <small>Event budget</small>
+              <strong>{money(300000)}</strong>
+            </article>
+            <article>
+              <small>Remaining</small>
+              <strong>{money(winner ? 100000 : 300000)}</strong>
+            </article>
+          </div>
+          {["Mandatory safety permit", "Decorative banners"].map((title) => (
+            <article className="entry" key={title}>
+              <div>
+                <b>{title}</b>
+                <p>
+                  {money(200000)} · {winner === title ? "Approved" : "Pending"}
+                </p>
+              </div>
+              <button
+                disabled={winner === title}
+                onClick={() => {
+                  if (!winner && title !== "Mandatory safety permit") {
+                    say("Fund the safety permit first.");
+                    return;
+                  }
+                  if (winner) {
+                    say("Insufficient funds. Claim remains pending.");
+                    return;
+                  }
+                  approvePreview(title);
+                  say("Approval recorded in this rehearsal.");
+                }}
+              >
+                Approve
+              </button>
+            </article>
+          ))}
+          <p role="status">{msg}</p>
+          <div className="tools">
+            <button
+              onClick={() => {
+                approvePreview("");
+                say("");
+              }}
+            >
+              Reset demo
+            </button>
+            <button
+              onClick={() => {
+                openPreview(false);
+                say("");
+              }}
+            >
+              Exit demo
+            </button>
+          </div>
+        </section>
       ) : !token ? (
         <div className="accessLayout">
           <section className="cover">
@@ -188,25 +332,44 @@ export default function LiveLedger() {
             <ShieldCheck size={27} aria-hidden="true" />
             <h2>Sign in to Club Treasury</h2>
             <p>
-              Select a demo account and enter the password issued for that
-              account.
+              Select an account and enter the password issued for that account.
             </p>
             <label>
               Demo account
               <select
                 name="user"
                 value={account}
-                onChange={e=>{chooseAccount(e.target.value);say("");}}
+                onChange={(e) => {
+                  chooseAccount(e.target.value);
+                  say("");
+                }}
               >
-                <option value="judge">Public judge demo · Practice ledger</option><option value="reviewer-a">Reviewer A · Approver</option>
+                <option value="judge">
+                  Public judge demo · Practice ledger
+                </option>
+                <option value="treasurer">Treasurer · Final decisions</option>
+                <option value="reviewer-a">Reviewer A · Approver</option>
                 <option value="reviewer-b">Reviewer B · Approver</option>
                 <option value="member">Club member · Submitter</option>
+                <option value="other">Other assigned account</option>
               </select>
             </label>
-            <label htmlFor="demo-password">{account==="judge"?"Demo password: CodeQuestDemo":"Account password"}</label>
+            {account === "other" && (
+              <label>
+                Cognito username
+                <input name="username" autoComplete="username" required />
+              </label>
+            )}
+            <label htmlFor="demo-password">
+              {account === "judge"
+                ? "Demo password: CodeQuestDemo"
+                : "Account password"}
+            </label>
             <div className="passwordBox">
               <input
-                key={account} defaultValue={account==="judge"?"CodeQuestDemo":""} id="demo-password"
+                key={account}
+                defaultValue={account === "judge" ? "CodeQuestDemo" : ""}
+                id="demo-password"
                 name="password"
                 autoComplete="current-password"
                 type={showPassword ? "text" : "password"}
@@ -248,9 +411,42 @@ export default function LiveLedger() {
           </section>
           <div className="tools">
             <b>{groups.join(" / ")}</b>
+            <label>
+              Assigned event
+              <select
+                value={event}
+                disabled={busy}
+                onChange={(e) => {
+                  set(undefined);
+                  setEvent(e.target.value);
+                }}
+              >
+                {directory.map((x) => (
+                  <option key={x.id} value={x.id}>
+                    {x.name}
+                  </option>
+                ))}
+              </select>
+            </label>
             <button
               disabled={busy}
-              onClick={() => run(async () => set(await request()))}
+              onClick={() =>
+                run(async () => {
+                  const { events } = await request("", undefined, "_directory");
+                  setDirectory(events);
+                  set(undefined);
+                  setPortfolio([]);
+                  if (!events.some((x: { id: string }) => x.id === event)) {
+                    if (events.length) setEvent(events[0].id);
+                    else say("No assigned events.");
+                    return;
+                  }
+                  const next = await request();
+                  set(next);
+                  if (next.role === "Treasurer")
+                    setPortfolio((await request("/portfolio")).ranking);
+                })
+              }
             >
               Refresh ledger
             </button>
@@ -265,6 +461,46 @@ export default function LiveLedger() {
               Sign out
             </button>
           </div>
+          {groups.includes("Treasurer") && (
+            <details>
+              <summary>Create an event</summary>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const f = new FormData(e.currentTarget);
+                  void run(async () => {
+                    const id = crypto.randomUUID();
+                    await request(
+                      "/create",
+                      {
+                        name: f.get("name"),
+                        amountPaise: Math.round(Number(f.get("amount")) * 100),
+                      },
+                      id,
+                    );
+                    set(undefined);
+                    setEvent(id);
+                  });
+                }}
+              >
+                <label>
+                  Event name
+                  <input name="name" required maxLength={100} />
+                </label>
+                <label>
+                  Budget (₹)
+                  <input
+                    name="amount"
+                    type="number"
+                    min="0"
+                    step=".01"
+                    required
+                  />
+                </label>
+                <button disabled={busy}>Create event</button>
+              </form>
+            </details>
+          )}
           {ledger && (
             <>
               <div className="metrics">
@@ -279,7 +515,95 @@ export default function LiveLedger() {
                   </article>
                 ))}
               </div>
-              {groups.includes("Member") && (
+              {ledger.role === "Treasurer" && (
+                <section key={event}>
+                  <h2>Treasurer controls</h2>
+                  <details>
+                    <summary>Manage assigned accounts</summary>
+                    <form
+                      key={ledger.budget.version}
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const f = new FormData(e.currentTarget);
+                        const names = (k: string) =>
+                          String(f.get(k) || "")
+                            .split(",")
+                            .map((x) => x.trim())
+                            .filter(Boolean);
+                        void mutate("/access", {
+                          members: names("members"),
+                          approvers: names("approvers"),
+                        });
+                      }}
+                    >
+                      <label>
+                        Member usernames, comma separated
+                        <input
+                          name="members"
+                          defaultValue={ledger.budget.members?.join(", ")}
+                        />
+                      </label>
+                      <label>
+                        Approver usernames, comma separated
+                        <input
+                          name="approvers"
+                          defaultValue={ledger.budget.approvers?.join(", ")}
+                        />
+                      </label>
+                      <button disabled={busy}>Save access</button>
+                    </form>
+                  </details>
+                  <details>
+                    <summary>Adjust event budget</summary>
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const f = new FormData(e.currentTarget);
+                        void mutate("/budget", {
+                          amountPaise: Math.round(
+                            Number(f.get("amount")) * 100,
+                          ),
+                          reason: f.get("reason"),
+                        });
+                      }}
+                    >
+                      <label>
+                        Revised total budget (₹)
+                        <input
+                          name="amount"
+                          type="number"
+                          min="0"
+                          step=".01"
+                          required
+                        />
+                      </label>
+                      <label>
+                        Reason
+                        <input name="reason" maxLength={500} required />
+                      </label>
+                      <button disabled={busy}>Update and recalculate</button>
+                    </form>
+                  </details>
+                  <h2>Club funding priorities</h2>
+                  <p>
+                    Pending work across all events, ranked against the club’s
+                    combined unspent funds. Adjust event allocations before
+                    approving work.
+                  </p>
+                  {ranking(portfolio)}
+                </section>
+              )}
+              {ledger.role !== "Member" && (
+                <section>
+                  <h2>Event funding order</h2>
+                  <p>
+                    The text classifier estimates operational importance. Nearer
+                    deadlines add urgency. Review the evidence before deciding.
+                  </p>
+                  {ranking(ledger.ranking)}
+                </section>
+              )}
+              {ledger.role === "Member" && (
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
@@ -300,6 +624,8 @@ export default function LiveLedger() {
                       }
                       await request("/claims", {
                         title: f.get("title"),
+                        purpose: f.get("purpose"),
+                        deadline: f.get("deadline"),
                         amountPaise: Math.round(Number(f.get("amount")) * 100),
                         receipt,
                       });
@@ -313,6 +639,18 @@ export default function LiveLedger() {
                   <label>
                     Description
                     <input name="title" required maxLength={100} />
+                  </label>
+                  <label>
+                    Work purpose
+                    <input
+                      name="purpose"
+                      maxLength={500}
+                      placeholder="What depends on this expense?"
+                    />
+                  </label>
+                  <label>
+                    Needed by
+                    <input type="date" name="deadline" />
                   </label>
                   <label>
                     Amount (₹)
@@ -368,30 +706,74 @@ export default function LiveLedger() {
                         Download receipt
                       </button>
                     )}
-                    {groups.includes("Approver") && c.status === "Pending" && (
-                      <button disabled={busy} onClick={() => approve([c.id])}>
-                        Approve
-                      </button>
+                    {c.purpose && <p>{c.purpose}</p>}
+                    {c.reason && (
+                      <p>
+                        <b>Review note</b> · {c.reason}
+                      </p>
+                    )}
+                    {((ledger.role !== "Member" && c.status === "Pending") ||
+                      (ledger.role === "Member" &&
+                        c.status === "Clarification requested")) && (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          const f = new FormData(e.currentTarget);
+                          const op = (
+                            e.nativeEvent as SubmitEvent
+                          ).submitter?.getAttribute("value");
+                          if (op)
+                            void mutate("/claims/" + c.id + "/" + op, {
+                              reason: f.get("reason"),
+                            });
+                        }}
+                      >
+                        <label>
+                          {ledger.role === "Member"
+                            ? "Your clarification"
+                            : "Decision reason"}
+                          <input name="reason" required maxLength={500} />
+                        </label>
+                        {ledger.role === "Member" ? (
+                          <button value="reply" disabled={busy}>
+                            Send clarification
+                          </button>
+                        ) : (
+                          <div className="tools">
+                            {ledger.role === "Treasurer" && (
+                              <button
+                                value="approve"
+                                disabled={
+                                  busy ||
+                                  ledger.ranking.find((r) => r.fund)?.id !==
+                                    c.id
+                                }
+                              >
+                                Approve funding
+                              </button>
+                            )}
+                            <button value="clarify" disabled={busy}>
+                              Request clarification
+                            </button>
+                            <button value="reject" disabled={busy}>
+                              Reject
+                            </button>
+                          </div>
+                        )}
+                      </form>
                     )}
                   </article>
                 ))}
-                {groups.includes("Approver") && pending.length === 2 && (
-                  <button
-                    disabled={busy}
-                    onClick={() => approve(pending.map((c) => c.id))}
-                  >
-                    Run two approvals concurrently
-                  </button>
-                )}
               </section>
               <section>
-                <h2>Approval history</h2>
+                <h2>Decision history</h2>
                 {ledger.audit.length === 0
-                  ? "No approvals recorded."
+                  ? "No decisions recorded."
                   : ledger.audit.map((a) => (
-                      <p key={a.claimId}>
+                      <p key={a.SK}>
                         {ledger.claims.find((c) => c.id === a.claimId)?.title} ·{" "}
-                        {new Date(a.timestamp).toLocaleString()} · Approver{" "}
+                        {a.action} · {a.reason}{" "}
+                        {new Date(a.timestamp).toLocaleString()} · Recorded by{" "}
                         {a.approver}
                       </p>
                     ))}

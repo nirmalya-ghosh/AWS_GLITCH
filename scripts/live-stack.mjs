@@ -1,4 +1,18 @@
 import { readFileSync, writeFileSync } from "node:fs";
+function buildHandler() {
+  const source = readFileSync("services/live/handler.cjs", "utf8");
+  const model = readFileSync("services/live/priority.cjs", "utf8");
+  const dependency = /require\(["']\.\/priority\.cjs["']\)/;
+  if (!dependency.test(source))
+    throw Error("Missing priority classifier import");
+  return source.replace(
+    dependency,
+    () =>
+      "(function(){const module={exports:{}};" +
+      model +
+      ";return module.exports;})()",
+  );
+}
 const R = {},
   outputs = {};
 const ref = (x) => ({ Ref: x }),
@@ -17,7 +31,7 @@ const client = resource("Client", "AWS::Cognito::UserPoolClient", {
   ExplicitAuthFlows: ["ALLOW_USER_PASSWORD_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"],
   PreventUserExistenceErrors: "ENABLED",
 });
-for (const GroupName of ["Member", "Approver"])
+for (const GroupName of ["Member", "Approver", "Treasurer"])
   resource(GroupName, "AWS::Cognito::UserPoolGroup", {
     GroupName,
     UserPoolId: pool,
@@ -50,6 +64,7 @@ resource("Role", "AWS::IAM::Role", {
             Action: [
               "dynamodb:GetItem",
               "dynamodb:Query",
+              "dynamodb:Scan",
               "dynamodb:PutItem",
               "dynamodb:UpdateItem",
               "dynamodb:ConditionCheckItem",
@@ -68,7 +83,7 @@ resource("Handler", "AWS::Lambda::Function", {
   Runtime: "nodejs22.x",
   Handler: "index.handler",
   Timeout: 15,
-  Code: { ZipFile: readFileSync("services/live/handler.cjs", "utf8") },
+  Code: { ZipFile: buildHandler() },
   Environment: {
     Variables: {
       TABLE_NAME: "club-treasury",
@@ -102,6 +117,13 @@ const auth = resource("Jwt", "AWS::ApiGatewayV2::Authorizer", {
   },
 });
 for (const [id, RouteKey] of Object.entries({
+  Create: "POST /events/{eventId}/create",
+  Access: "POST /events/{eventId}/access",
+  Budget: "POST /events/{eventId}/budget",
+  Portfolio: "GET /events/{eventId}/portfolio",
+  Reject: "POST /events/{eventId}/claims/{claimId}/reject",
+  Clarify: "POST /events/{eventId}/claims/{claimId}/clarify",
+  Reply: "POST /events/{eventId}/claims/{claimId}/reply",
   Receipt: "GET /events/{eventId}/claims/{claimId}/receipt",
   Read: "GET /events/{eventId}",
   Submit: "POST /events/{eventId}/claims",

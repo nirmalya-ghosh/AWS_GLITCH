@@ -1,0 +1,18 @@
+{
+  "event": "policy-cdbc3395-a287-4c29-834b-50a67971df41",
+  "verifiedAt": "2026-12-13T10:54:35.797Z",
+  "checks": [
+    "unassigned access denied",
+    "approver cannot approve",
+    "priority overrides arrival order",
+    "budget cut replans",
+    "portfolio includes event",
+    "stale approval blocked",
+    "clarification delivered and answered",
+    "rejection visible to member",
+    "one concurrent final approval",
+    "cut below committed spend rejected",
+    "revocation enforced"
+  ],
+  "remainingPaise": 50000
+}
