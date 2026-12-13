@@ -233,7 +233,9 @@ export default function LiveLedger() {
           Club Treasury
         </div>
         <span>
-          CodeQuest <em>/</em> AWS GLITCH
+          {process.env.NEXT_PUBLIC_COMMUNITY_CLIENT_ID ? (
+            <a href="/community/">Community workspace</a>
+          ) : (<>CodeQuest <em>/</em> AWS GLITCH</>)}
         </span>
       </header>
       {!event ? (

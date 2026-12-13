@@ -2,16 +2,25 @@ import { readFileSync, writeFileSync } from "node:fs";
 function buildHandler() {
   const source = readFileSync("services/live/handler.cjs", "utf8");
   const model = readFileSync("services/live/priority.cjs", "utf8");
+  const community = readFileSync("services/live/community.cjs", "utf8");
   const dependency = /require\(["']\.\/priority\.cjs["']\)/;
   if (!dependency.test(source))
     throw Error("Missing priority classifier import");
-  return source.replace(
-    dependency,
-    () =>
-      "(function(){const module={exports:{}};" +
-      model +
-      ";return module.exports;})()",
-  );
+  return source
+    .replace(
+      dependency,
+      () =>
+        "(function(){const module={exports:{}};" +
+        model +
+        ";return module.exports;})()",
+    )
+    .replace(
+      /require\(["\x27]\.\/community\.cjs["\x27]\)/,
+      () =>
+        "(function(){const module={exports:{}};" +
+        community +
+        ";return module.exports;})()",
+    );
 }
 const R = {},
   outputs = {};
@@ -22,6 +31,9 @@ const resource = (id, Type, Properties) => {
   R[id] = { Type, Properties };
   return ref(id);
 };
+const conditionalValue = (value) => ({
+  "Fn::If": ["CommunityEnabled", value, ref("AWS::NoValue")],
+});
 const pool = resource("Pool", "AWS::Cognito::UserPool", {
   AdminCreateUserConfig: { AllowAdminCreateUserOnly: true },
 });
@@ -53,6 +65,14 @@ resource("Role", "AWS::IAM::Role", {
       PolicyDocument: {
         Version: "2012-10-17",
         Statement: [
+          conditionalValue({
+            Effect: "Allow",
+            Action: "ses:SendEmail",
+            Resource: "*",
+            Condition: {
+              StringEquals: { "ses:FromAddress": ref("CommunitySender") },
+            },
+          }),
           {
             Effect: "Allow",
             Action: ["s3:GetObject", "s3:PutObject"],
@@ -86,6 +106,10 @@ resource("Handler", "AWS::Lambda::Function", {
   Code: { ZipFile: buildHandler() },
   Environment: {
     Variables: {
+      COMMUNITY_CLIENT_ID: conditionalValue(ref("CommunityClient")),
+      COMMUNITY_OTP_SECRET: conditionalValue(ref("CommunityOtpSecret")),
+      COMMUNITY_FOUNDER_EMAIL: conditionalValue(ref("CommunityFounderEmail")),
+      COMMUNITY_SES_FROM: conditionalValue(ref("CommunitySender")),
       TABLE_NAME: "club-treasury",
       BUCKET_NAME: "aws-glitch-receipts-7d3ff1b61cce",
     },
@@ -136,6 +160,81 @@ for (const [id, RouteKey] of Object.entries({
     AuthorizerId: auth,
     AuthorizationType: "JWT",
   });
+function communityResource(id, type, properties) {
+  resource(id, type, properties);
+  R[id].Condition = "CommunityEnabled";
+}
+communityResource(
+  "CommunityProvider",
+  "AWS::Cognito::UserPoolIdentityProvider",
+  {
+    UserPoolId: pool,
+    ProviderType: "Google",
+    ProviderName: "Google",
+    ProviderDetails: {
+      client_id: ref("GoogleClientId"),
+      client_secret: ref("GoogleClientSecret"),
+      authorize_scopes: "openid email profile",
+    },
+    AttributeMapping: { email: "email", email_verified: "email_verified" },
+  },
+);
+communityResource("CommunityDomain", "AWS::Cognito::UserPoolDomain", {
+  UserPoolId: pool,
+  Domain: ref("CommunityDomainPrefix"),
+});
+communityResource("CommunityClient", "AWS::Cognito::UserPoolClient", {
+  UserPoolId: pool,
+  GenerateSecret: false,
+  SupportedIdentityProviders: ["Google"],
+  AllowedOAuthFlowsUserPoolClient: true,
+  AllowedOAuthFlows: ["code"],
+  AllowedOAuthScopes: ["openid", "email", "profile"],
+  ReadAttributes: ["email", "email_verified"],
+  CallbackURLs: [sub("${Origin}/community/")],
+  LogoutURLs: [sub("${Origin}/community/")],
+  ExplicitAuthFlows: ["ALLOW_REFRESH_TOKEN_AUTH"],
+  PreventUserExistenceErrors: "ENABLED",
+  AccessTokenValidity: 15,
+  IdTokenValidity: 15,
+  TokenValidityUnits: { AccessToken: "minutes", IdToken: "minutes" },
+});
+R.CommunityClient.DependsOn = ["CommunityProvider", "CommunityDomain"];
+communityResource("CommunityJwt", "AWS::ApiGatewayV2::Authorizer", {
+  ApiId: api,
+  AuthorizerType: "JWT",
+  IdentitySource: ["$request.header.Authorization"],
+  Name: "CommunityGoogle",
+  JwtConfiguration: {
+    Audience: [ref("CommunityClient")],
+    Issuer: sub("https://cognito-idp.${AWS::Region}.amazonaws.com/${Pool}"),
+  },
+});
+communityResource("CommunityRoute", "AWS::ApiGatewayV2::Route", {
+  ApiId: api,
+  RouteKey: "ANY /community/{proxy+}",
+  Target: { "Fn::Join": ["/", ["integrations", integ]] },
+  AuthorizerId: ref("CommunityJwt"),
+  AuthorizationType: "JWT",
+});
+communityResource("CommunityInvoke", "AWS::Lambda::Permission", {
+  FunctionName: ref("Handler"),
+  Action: "lambda:InvokeFunction",
+  Principal: "apigateway.amazonaws.com",
+  SourceArn: sub(
+    "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${Api}/*/*/community/*",
+  ),
+});
+outputs.CommunityClient = {
+  Condition: "CommunityEnabled",
+  Value: ref("CommunityClient"),
+};
+outputs.CommunityDomain = {
+  Condition: "CommunityEnabled",
+  Value: sub(
+    "https://${CommunityDomainPrefix}.auth.${AWS::Region}.amazoncognito.com",
+  ),
+};
 resource("Stage", "AWS::ApiGatewayV2::Stage", {
   ApiId: api,
   StageName: "$default",
@@ -158,7 +257,26 @@ for (const [key, Value] of Object.entries({
 writeFileSync(
   process.argv[2],
   JSON.stringify({
-    Parameters: { Origin: { Type: "String" } },
+    Parameters: {
+      Origin: { Type: "String" },
+      EnableCommunity: {
+        Type: "String",
+        Default: "false",
+        AllowedValues: ["true", "false"],
+      },
+      GoogleClientId: { Type: "String", Default: "" },
+      GoogleClientSecret: { Type: "String", Default: "", NoEcho: true },
+      CommunityDomainPrefix: {
+        Type: "String",
+        Default: "aws-glitch-treasury-community",
+      },
+      CommunitySender: { Type: "String", Default: "" },
+      CommunityFounderEmail: { Type: "String", Default: "" },
+      CommunityOtpSecret: { Type: "String", Default: "", NoEcho: true },
+    },
+    Conditions: {
+      CommunityEnabled: { "Fn::Equals": [ref("EnableCommunity"), "true"] },
+    },
     Resources: R,
     Outputs: outputs,
   }),

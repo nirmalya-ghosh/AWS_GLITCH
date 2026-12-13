@@ -12,6 +12,7 @@ const {
   GetObjectCommand,
 } = require("@aws-sdk/client-s3");
 const { randomUUID } = require("node:crypto");
+const { createCommunity } = require("./community.cjs");
 const { rankWork } = require("./priority.cjs");
 const db = DynamoDBDocumentClient.from(new DynamoDBClient({})),
   s3 = new S3Client({});
@@ -28,7 +29,7 @@ const reply = (statusCode, data) => ({
 const cash = (n) => Number.isSafeInteger(n) && n >= 0 && n <= 999999999;
 function note(s) {
   if (typeof s !== "string" || !s.trim() || s.length > 500)
-    fail(400, "Enter a reason of 1–500 characters");
+    fail(400, "Enter a reason of 1â€“500 characters");
   return s.trim();
 }
 async function pages(Command, input) {
@@ -54,6 +55,7 @@ const eventRows = (PK) =>
     ExpressionAttributeValues: { ":p": PK },
   });
 function roleFor(b, user) {
+  if (user.groupRole) return b.groupId === user.group ? user.groupRole : "";
   if (user.groups.includes("Treasurer")) return "Treasurer";
   if (user.groups.includes("Approver") && b.approvers?.includes(user.name))
     return "Approver";
@@ -97,24 +99,189 @@ function view(rows, user) {
 const put = (Item) => ({
   Put: { TableName, Item, ConditionExpression: "attribute_not_exists(PK)" },
 });
-exports.handler = async (e) => {
+const communityHandler = createCommunity({
+  db,
+  TableName,
+  otpSecret: process.env.COMMUNITY_OTP_SECRET,
+  founderEmail: process.env.COMMUNITY_FOUNDER_EMAIL,
+  sendCode: process.env.COMMUNITY_SES_FROM
+    ? async (email, code) => {
+        const { SESClient, SendEmailCommand } = require("@aws-sdk/client-ses");
+        const sender = process.env.COMMUNITY_SES_FROM;
+        await new SESClient({}).send(
+          new SendEmailCommand({
+            Source: sender,
+            Destination: { ToAddresses: [email] },
+            Message: {
+              Subject: { Data: "Club Treasury verification code" },
+              Body: {
+                Text: {
+                  Data:
+                    "Your Club Treasury code is " +
+                    code +
+                    ". It expires in 10 minutes.",
+                },
+              },
+            },
+          }),
+        );
+      }
+    : undefined,
+});
+const communityRoute = (e) => e.routeKey === "ANY /community/{proxy+}";
+function bodyFor(e) {
+  if (!e.body) return {};
+  try {
+    const body = JSON.parse(e.body);
+    if (body && typeof body === "object" && !Array.isArray(body)) return body;
+  } catch {}
+  fail(400, "Invalid JSON body");
+}
+async function communityRequest(e, jwt, workspace) {
+  if (
+    !process.env.COMMUNITY_CLIENT_ID ||
+    jwt?.aud !== process.env.COMMUNITY_CLIENT_ID ||
+    jwt.token_use !== "id"
+  )
+    fail(403, "Community Google sign-in required");
+  const identity = {
+    sub: jwt.sub,
+    email: jwt.email,
+    verified: String(jwt.email_verified) === "true",
+  };
+  const path = e.pathParameters?.proxy || "",
+    method = e.requestContext.http.method;
+  const ledger = path.match(
+    /^groups\/([\w-]{1,100})\/events(?:\/([\w-]{1,64})(\/(?:create|budget|claims(?:\/[\w-]{1,100}\/(?:approve|reject|clarify|reply|receipt))?))?)?$/,
+  );
+  if (ledger) {
+    const [, group, id, suffix = ""] = ledger;
+    const auth = await workspace.ledgerAccess(
+      identity,
+      group,
+      method !== "GET",
+    );
+    if (!id) {
+      if (method !== "GET") fail(405, "Method not allowed");
+      const prefix = "EVENT#cw-" + group + "-";
+      const budgets = await pages(ScanCommand, {
+        FilterExpression: "begins_with(PK,:prefix) AND SK=:budget",
+        ExpressionAttributeValues: { ":prefix": prefix, ":budget": "BUDGET" },
+      });
+      const result = await Promise.all(
+        budgets.map(async (b) => {
+          const viewData = view(await eventRows(b.PK), {
+            sub: identity.sub,
+            group,
+            groupRole: auth.manager ? "Treasurer" : "Member",
+          });
+          const pending = viewData.claims.filter(
+            (c) =>
+              c.status === "Pending" || c.status === "Clarification requested",
+          );
+          const categories = new Map();
+          for (const claim of viewData.claims.filter(
+            (c) => c.status === "Approved",
+          )) {
+            const name = claim.category || "Other";
+            categories.set(
+              name,
+              (categories.get(name) || 0) + claim.amountPaise,
+            );
+          }
+          return {
+            id: b.PK.slice(prefix.length),
+            name: b.name,
+            budgetPaise: b.budgetPaise,
+            remainingPaise: b.remainingPaise,
+            claimCount: viewData.claims.length,
+            spendingByCategory: [...categories].map(([name, amountPaise]) => ({
+              name,
+              amountPaise,
+            })),
+            pendingPaise: pending.reduce((sum, c) => sum + c.amountPaise, 0),
+            oldestPending: pending
+              .map((c) => c.createdAt)
+              .filter(Boolean)
+              .sort()[0],
+          };
+        }),
+      );
+      return reply(200, { events: result });
+    }
+    const read = method === "GET" && (!suffix || suffix.endsWith("/receipt"));
+    const write = method === "POST" && suffix && !suffix.endsWith("/receipt");
+    if (!read && !write) fail(405, "Unsupported event operation");
+    const claimId = suffix.match(/^\/claims\/([^/]+)\//)?.[1];
+    const routeKey =
+      method +
+      " /events/{eventId}" +
+      suffix.replace(/\/claims\/[^/]+\//, "/claims/{claimId}/");
+    return handle(
+      {
+        ...e,
+        routeKey,
+        pathParameters: { eventId: "cw-" + group + "-" + id, claimId },
+        body: JSON.stringify(bodyFor(e)),
+      },
+      {
+        sub: identity.sub,
+        groups: auth.manager ? ["Treasurer"] : [],
+        groupRole: auth.manager ? "Treasurer" : "Member",
+        group,
+        guard: auth.guard,
+      },
+    );
+  }
+  const op =
+    path === "status" && method === "GET"
+      ? "status"
+      : method === "POST" &&
+          /^[a-z-]+$/.test(path) &&
+          !["status", "group"].includes(path)
+        ? path
+        : method === "GET" && /^groups\/[\w-]+$/.test(path)
+          ? "group"
+          : "";
+  if (!op) fail(404, "Workspace route unavailable");
+  return reply(
+    200,
+    await workspace.handle(op, identity, bodyFor(e), {
+      group: op === "group" ? path.split("/")[1] : undefined,
+    }),
+  );
+}
+async function handle(e, context) {
   try {
     const jwt = e.requestContext?.authorizer?.jwt?.claims;
-    if (!jwt?.sub || jwt.token_use !== "access") fail(403, "Sign in required");
-    const user = {
+    if (!context && communityRoute(e))
+      return await communityRequest(e, jwt, communityHandler);
+    if (
+      !context &&
+      ((jwt?.client_id === process.env.COMMUNITY_CLIENT_ID &&
+        process.env.COMMUNITY_CLIENT_ID) ||
+        !jwt?.sub ||
+        jwt.token_use !== "access")
+    )
+      fail(403, "Sign in required");
+    const user = context || {
       sub: jwt.sub,
       name: jwt.username,
       groups: String(jwt["cognito:groups"] || "").split(/[\s,\[\]"]+/),
     };
     const { eventId, claimId } = e.pathParameters || {};
-    if (!/^[\w-]{1,100}$/.test(eventId || "")) fail(400, "Invalid event");
+    if (
+      !/^[\w-]{1,180}$/.test(eventId || "") ||
+      (!context && eventId.startsWith("cw-"))
+    )
+      fail(400, "Invalid event");
     const route = e.routeKey,
       treasury = user.groups.includes("Treasurer");
     if (eventId === "_directory" && route === "GET /events/{eventId}") {
       const budgets = (
         await pages(ScanCommand, {
-          FilterExpression: "SK=:b",
-          ExpressionAttributeValues: { ":b": "BUDGET" },
+          FilterExpression: "SK=:b AND NOT begins_with(PK,:prefix)",
+          ExpressionAttributeValues: { ":b": "BUDGET", ":prefix": "EVENT#cw-" },
           ProjectionExpression:
             "PK, SK, #name, members, approvers, remainingPaise",
           ExpressionAttributeNames: { "#name": "name" },
@@ -148,6 +315,7 @@ exports.handler = async (e) => {
           TransactItems: [
             put({
               ...Key,
+              ...(context ? { groupId: context.group } : {}),
               name,
               budgetPaise: body.amountPaise,
               remainingPaise: body.amountPaise,
@@ -155,6 +323,18 @@ exports.handler = async (e) => {
               members: [],
               approvers: [],
             }),
+            ...(context
+              ? [
+                  context.guard,
+                  put({
+                    PK,
+                    SK: "AUDIT#" + randomUUID(),
+                    action: "Event created",
+                    approver: user.sub,
+                    timestamp: new Date().toISOString(),
+                  }),
+                ]
+              : []),
           ],
         }),
       );
@@ -170,9 +350,10 @@ exports.handler = async (e) => {
     if (route.endsWith("/portfolio")) {
       if (!manager) fail(403, "Treasurer required");
       const all = await pages(ScanCommand, {
-        FilterExpression: "attribute_exists(budgetPaise) OR #s=:p",
+        FilterExpression:
+          "(attribute_exists(budgetPaise) OR #s=:p) AND NOT begins_with(PK,:prefix)",
         ExpressionAttributeNames: { "#s": "status" },
-        ExpressionAttributeValues: { ":p": "Pending" },
+        ExpressionAttributeValues: { ":p": "Pending", ":prefix": "EVENT#cw-" },
       });
       const budgets = all.filter((r) => r.SK === "BUDGET"),
         pool = budgets.reduce((sum, b) => sum + b.remainingPaise, 0);
@@ -230,6 +411,15 @@ exports.handler = async (e) => {
           title,
           amountPaise: body.amountPaise,
           member: user.sub,
+          createdAt: new Date().toISOString(),
+          ...(context
+            ? {
+                category: body.category
+                  ? note(body.category).slice(0, 40)
+                  : "Other",
+              }
+            : {}),
+          ...(context ? { groupId: context.group } : {}),
           status: "Pending",
           purpose: body.purpose ? note(body.purpose) : "",
           deadline: body.deadline || "",
@@ -255,6 +445,17 @@ exports.handler = async (e) => {
         );
       }
       extra.push(put(item));
+      if (context)
+        extra.push(
+          put({
+            PK,
+            SK: "AUDIT#" + randomUUID(),
+            claimId: id,
+            action: "Submitted",
+            approver: user.sub,
+            timestamp: new Date().toISOString(),
+          }),
+        );
     } else if (route.endsWith("/access")) {
       if (!manager) fail(403, "Treasurer required");
       for (const field of ["members", "approvers"]) {
@@ -361,6 +562,7 @@ exports.handler = async (e) => {
             },
           },
           ...extra,
+          ...(context ? [context.guard] : []),
         ],
       }),
     );
@@ -375,4 +577,6 @@ exports.handler = async (e) => {
       error: err.status ? err.message : "Unable to access ledger",
     });
   }
-};
+}
+exports.handler = (e) => handle(e);
+exports.communityRequest = communityRequest;

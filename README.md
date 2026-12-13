@@ -4,6 +4,10 @@
 
 Student clubs submit reimbursement claims against event budgets. A lightweight text classifier ranks competing work. The treasurer makes the final funding decision and can see how a budget cut affects the whole club.
 
+## Community workspace
+
+The separate community implementation adds Google-backed onboarding, group membership and transfers, assigned managers, and a club-wide Main Treasurer dashboard. See the [role and permission matrix, architecture, setup, and judge walkthrough](docs/community-workspace.md). The existing live demo remains available while Google and email delivery are configured.
+
 ## Judge walkthrough
 
 1. Choose **Public judge demo** with password **CodeQuestDemo** for a browser-only practice example. For the live workflow, use the separate Cognito accounts below.
