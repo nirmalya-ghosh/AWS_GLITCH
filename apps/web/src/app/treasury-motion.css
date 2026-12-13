@@ -11,13 +11,25 @@ body:has(.live) {
   isolation: isolate;
   max-width: 1220px;
   margin: 0 auto;
-  padding: 0 clamp(16px, 4vw, 48px) 64px;
+  padding: 0 max(14px, env(safe-area-inset-left)) max(64px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-right));
+  padding-inline: clamp(14px, 4vw, 48px);
   font: 15px/1.58 var(--font-sans), "Segoe UI", system-ui, -apple-system, sans-serif;
   color: #dff1e8;
+  overflow-x: clip;
 }
 
 .live * {
   box-sizing: border-box;
+  min-width: 0;
+}
+
+.live p,
+.live li,
+.live b,
+.live dt,
+.live dd {
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 /* Multi-layer Atmospheric Animated Background */
@@ -306,9 +318,14 @@ body:has(.live) {
   box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.2);
 }
 
+.live select[multiple] {
+  min-height: 112px;
+}
+
 .live input[type="file"] {
   padding: 9px 10px;
   color: #b7ded0;
+  max-width: 100%;
 }
 
 .live input[type="checkbox"] {
@@ -1022,6 +1039,18 @@ body:has(.live) {
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(167, 243, 208, 0.14);
 }
 
+.review-desk .accessLayout {
+  margin-top: 14px;
+  border-radius: 18px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  overflow: visible;
+}
+
 .desk-stats {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
@@ -1250,6 +1279,7 @@ iframe.desk-receipt {
 
 .how-modal-dialog .guide-table-wrap {
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
   margin: 16px 0;
   border: 1px solid rgba(110, 231, 183, 0.2);
   border-radius: 14px;
@@ -1258,6 +1288,7 @@ iframe.desk-receipt {
 
 .how-modal-dialog .guide-table {
   width: 100%;
+  min-width: 520px;
   border-collapse: collapse;
   font-size: 13.5px;
   text-align: left;
@@ -1370,19 +1401,38 @@ iframe.desk-receipt {
   to { opacity: 1; transform: scale(1) translateY(0); }
 }
 
-/* Responsive Adjustments */
+/* Responsive Mobile & Tablet Adjustments */
 @media (max-width: 820px) {
-  .live .accessLayout {
+  .live input,
+  .live select {
+    font-size: 16px;
+    min-height: 44px;
+  }
+  .live button,
+  .live .mast-links a {
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .live .enter {
+    justify-content: space-between;
+  }
+  .live .passwordBox button {
+    min-height: 0;
+  }
+  .live .accessLayout,
+  .review-desk .accessLayout {
     grid-template-columns: 1fr;
-    margin-top: 18px;
+    margin-top: 16px;
   }
   .live .cover {
     border-right: 0;
     border-bottom: 1px solid rgba(110, 231, 183, 0.16);
-    padding: 24px;
+    padding: 22px;
   }
   .live .accessForm {
-    padding: 24px;
+    padding: 22px;
   }
   .treasury-scene {
     min-height: 165px;
@@ -1397,14 +1447,135 @@ iframe.desk-receipt {
   .treasury-stamp { width: 36px; height: 36px; }
   .treasury-stamp svg { width: 17px; }
   .live .mast {
-    top: 8px;
+    top: max(6px, env(safe-area-inset-top));
     padding: 10px 14px;
+    border-radius: 14px;
   }
   .live .metrics {
     grid-template-columns: 1fr 1fr;
   }
   .live .metrics article:last-child {
     grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 680px) {
+  .live {
+    padding-inline: 12px;
+  }
+  .live .mast-links {
+    width: 100%;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .live .mast-links .guide-trigger,
+  .live .mast-links a {
+    flex: 1 1 auto;
+    text-align: center;
+  }
+  .live .page-nav {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scroll-snap-type: x proximity;
+    scrollbar-width: none;
+    padding: 8px;
+    gap: 7px;
+  }
+  .live .page-nav::-webkit-scrollbar {
+    display: none;
+  }
+  .live .page-nav button {
+    flex: 0 0 auto;
+    white-space: nowrap;
+    scroll-snap-align: start;
+    padding: 8px 14px;
+  }
+  .live .tools > label {
+    flex: 1 1 100%;
+  }
+  .live .overview-cards,
+  .workspace .workspace-cards,
+  .how-modal-dialog .guide-grid {
+    grid-template-columns: 1fr;
+  }
+  .how-modal-backdrop {
+    padding: 8px;
+    padding-bottom: max(8px, env(safe-area-inset-bottom));
+  }
+  .how-modal-dialog {
+    max-height: 92dvh;
+    border-radius: 18px;
+    padding: 16px;
+  }
+  .how-modal-head {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .how-modal-close {
+    flex-shrink: 0;
+  }
+  .how-modal-foot button {
+    width: 100%;
+  }
+}
+
+@media (max-width: 480px) {
+  .live h1 {
+    font-size: 30px;
+  }
+  .live form,
+  .live article,
+  .workspace .review-desk,
+  .live .review-desk,
+  .treasury-demo {
+    padding: 15px;
+    border-radius: 14px;
+  }
+  .live .accessLayout {
+    border-radius: 18px;
+  }
+  .live .cover,
+  .live .accessForm {
+    padding: 18px;
+  }
+  .live .metrics {
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+  .live .metrics article {
+    padding: 14px;
+  }
+  .live .metrics strong {
+    font-size: 21px;
+  }
+  .desk-stats {
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+  .desk-stats div:last-child {
+    grid-column: 1 / -1;
+  }
+  .desk-receipt,
+  iframe.desk-receipt {
+    max-height: 240px;
+    height: 240px;
+  }
+  .live .otp-input {
+    font-size: 20px;
+    letter-spacing: 0.3em;
+    padding: 12px;
+  }
+  .live .role-pills button {
+    flex: 1 1 calc(50% - 4px);
+    font-size: 12px;
+    padding: 8px;
+  }
+  .live .tools > button {
+    flex: 1 1 calc(50% - 6px);
+  }
+  .live .entry > div {
+    min-width: 100%;
   }
 }
 

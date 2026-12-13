@@ -40,7 +40,7 @@ The deployed Next.js frontend ([`apps/web`](apps/web)) exposes three distinct wo
 
 1. **Public Live AWS Judge Demo (`/` at `https://aws-glitch-treasury.vercel.app`)**
    - Protected by Cognito JWT authentication with a unified public judge password (**`CodeQuest#2026`**) across four isolated demo accounts: `treasurer`, `member`, `reviewer-a`, and `reviewer-b`.
-   - Includes a dedicated **`#how-it-works` Judge Guide** and inline helper explanations across every panel so judges can follow priority scoring, budget locks, duplicate receipt detection, and CSV exports directly inside the app.
+   - Includes a locked **How it works** modal (`HowItWorksModal.tsx`, setting `inert` on the background workspace while open) and dedicated URL-synced section pages (`Overview`, `Submit claim`, `Claims`, `Funding order`, `Review desk`, `Treasurer controls`, `Decision history`) so each section opens on its own page rather than stacking vertically.
    - **Flow**:
      - `treasurer` creates an event budget, assigns `member` / `reviewer-a` / `reviewer-b` in **Manage assigned accounts**, and can adjust budgets (blocked if reduced below committed spend).
      - `member` submits claims with integer-paise amounts, purpose, optional deadline, and optional receipt (`<= 1 MiB`, PDF/PNG/JPEG), or replies to clarification requests with a replacement receipt.
@@ -53,6 +53,9 @@ The deployed Next.js frontend ([`apps/web`](apps/web)) exposes three distinct wo
 
 3. **Offline Practice Simulation (`/` -> "Or open offline practice simulation")**
    - Runs entirely in the browser (`judge` / `CodeQuestDemo`) as an instant zero-credential fallback clearly badged as `PUBLIC JUDGE DEMO · LOCAL SIMULATION`.
+
+4. **Mobile-First Responsive UX**
+   - Configured with `viewport-fit=cover`, safe-area padding, `16px` mobile form inputs (preventing iOS auto-zoom), `>= 44px` touch targets, a single-row horizontally swipeable `.page-nav` pill bar on phones (`<= 680px`), adaptive 2-column metric grids (`<= 480px`), responsive `Review Desk` receipt & stats stacking, `92dvh` locked modal framing with horizontally scrollable reference tables, and `overflow-wrap: anywhere` for long email/UUID values.
 
 ```mermaid
 flowchart TB
