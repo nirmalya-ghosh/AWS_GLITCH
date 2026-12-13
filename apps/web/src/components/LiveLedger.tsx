@@ -129,8 +129,8 @@ export default function LiveLedger() {
         <h1>Reimbursement ledger</h1>
         <p>{event}</p>
       </section>
-      {!token ? (
-        <form onSubmit={signin}>
+      {!event ? <p role="status">Opening event…</p> : !token ? (
+        <form method="post" onSubmit={signin}>
           <h2>Sign in to review the event</h2>
           <label>
             Demo username
