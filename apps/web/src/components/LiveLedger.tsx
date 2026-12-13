@@ -8,7 +8,8 @@ import {
   ReceiptText,
   CheckCheck,
 } from "lucide-react";
-import { useEffect, useState, FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, FormEvent } from "react";
+import { HowItWorksModal } from "@/components/HowItWorksModal";
 const base = process.env.NEXT_PUBLIC_API_URL!;
 const client = process.env.NEXT_PUBLIC_COGNITO_CLIENT_ID!;
 const money = (n: number) =>
@@ -125,17 +126,59 @@ export default function LiveLedger() {
   const [desk, setDesk] = useState<ReviewDesk>();
   const [deskReceipt, setDeskReceipt] = useState<Receipt>();
   const [deskPreviewUrl, setDeskPreviewUrl] = useState("");
+  const [howOpen, setHowOpen] = useState(false);
+  type LiveSection =
+    | "overview"
+    | "claims"
+    | "submit"
+    | "priorities"
+    | "review"
+    | "controls"
+    | "history";
+  const [section, setSection] = useState<LiveSection>("overview");
+  const shellRef = useRef<HTMLElement>(null);
   const groups: string[] = token
     ? JSON.parse(
         atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")),
       )["cognito:groups"] || []
     : [];
+  const navigateSection = useCallback((next: LiveSection, replace = false) => {
+    setSection(next);
+    if (typeof window === "undefined") return;
+    const url = new URL(location.href);
+    if (next === "overview") url.searchParams.delete("section");
+    else url.searchParams.set("section", next);
+    history[replace ? "replaceState" : "pushState"](null, "", url.toString());
+  }, []);
   useEffect(() => {
+    const el = shellRef.current as (HTMLElement & { inert: boolean }) | null;
+    if (el) el.inert = howOpen;
+  }, [howOpen]);
+  useEffect(() => {
+    const syncSection = () => {
+      const s = new URLSearchParams(location.search).get("section");
+      if (
+        s === "overview" ||
+        s === "claims" ||
+        s === "submit" ||
+        s === "priorities" ||
+        s === "review" ||
+        s === "controls" ||
+        s === "history"
+      ) {
+        setSection(s);
+      } else {
+        setSection("overview");
+      }
+    };
     setEvent(
       new URLSearchParams(location.search).get("event") ||
         process.env.NEXT_PUBLIC_DEMO_EVENT!,
     );
     login(sessionStorage.getItem("treasury-token") || "");
+    syncSection();
+    window.addEventListener("popstate", syncSection);
+    return () => window.removeEventListener("popstate", syncSection);
   }, []);
   async function request(path = "", body?: object, target = event) {
     const r = await fetch(
@@ -283,6 +326,16 @@ export default function LiveLedger() {
     });
   }
   const pending = ledger?.claims.filter((c) => c.status === "Pending") || [];
+  useEffect(() => {
+    if (!ledger) return;
+    if (ledger.role === "Member" && ["priorities", "review", "controls"].includes(section)) {
+      navigateSection("overview", true);
+    } else if (ledger.role === "Approver" && ["submit", "controls"].includes(section)) {
+      navigateSection("overview", true);
+    } else if (ledger.role === "Treasurer" && section === "submit") {
+      navigateSection("overview", true);
+    }
+  }, [ledger, section, navigateSection]);
   async function mutate(
     path: string,
     fields: object,
@@ -337,7 +390,8 @@ export default function LiveLedger() {
     );
   }
   return (
-    <main className="live">
+    <>
+    <main className="live" ref={shellRef} aria-hidden={howOpen}>
       <div className="treasury-atmosphere" aria-hidden="true"><span /><span /></div>
       <header className="mast">
         <div className="wordmark">
@@ -347,7 +401,13 @@ export default function LiveLedger() {
           Club Treasury
         </div>
         <span className="mast-links">
-          <a href="#how-it-works">How it works</a>
+          <button
+            type="button"
+            className="guide-trigger"
+            onClick={() => setHowOpen(true)}
+          >
+            How it works
+          </button>
           {process.env.NEXT_PUBLIC_COMMUNITY_CLIENT_ID ? (
             <a href="/community/">Community workspace</a>
           ) : (
@@ -583,7 +643,13 @@ export default function LiveLedger() {
                 : ledger?.role === "Approver"
                   ? "You can open the Review Desk to inspect receipts, exact-match warnings, and request clarification or reject claims. Only Treasurer can finalize funding."
                   : "You can submit claims with private receipts and respond to clarification requests. Your claims stay private from other unassigned members."}{" "}
-              <a href="#how-it-works">Read full architecture guide ↓</a>
+              <button
+                type="button"
+                className="guide-trigger"
+                onClick={() => setHowOpen(true)}
+              >
+                Open How it works guide
+              </button>
             </p>
           </section>
           <div className="tools">
@@ -595,6 +661,8 @@ export default function LiveLedger() {
                 disabled={busy}
                 onChange={(e) => {
                   set(undefined);
+                  setDesk(undefined);
+                  setDeskReceipt(undefined);
                   setEvent(e.target.value);
                 }}
               >
@@ -635,73 +703,218 @@ export default function LiveLedger() {
                 set(undefined);
                 setDesk(undefined);
                 setDeskReceipt(undefined);
+                navigateSection("overview", true);
               }}
             >
               Sign out
             </button>
           </div>
-          {groups.includes("Treasurer") && (
-            <details>
-              <summary>Create an event</summary>
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const f = new FormData(e.currentTarget);
-                  void run(async () => {
-                    const id = crypto.randomUUID();
-                    await request(
-                      "/create",
-                      {
-                        name: f.get("name"),
-                        amountPaise: Math.round(Number(f.get("amount")) * 100),
-                      },
-                      id,
-                    );
-                    set(undefined);
-                    setEvent(id);
-                  });
-                }}
-              >
-                <label>
-                  Event name
-                  <input name="name" required maxLength={100} />
-                </label>
-                <label>
-                  Budget (₹)
-                  <input
-                    name="amount"
-                    type="number"
-                    min="0"
-                    step=".01"
-                    required
-                  />
-                </label>
-                <button disabled={busy}>Create event</button>
-              </form>
-            </details>
-          )}
           {ledger && (
             <>
-              <div className="metrics">
-                {[
-                  ["Budget", money(ledger.budget.budgetPaise)],
-                  ["Remaining", money(ledger.budget.remainingPaise)],
-                  ["Pending claims", pending.length],
-                ].map(([label, value]) => (
-                  <article key={label}>
-                    <small>{label}</small>
-                    <strong>{value}</strong>
-                  </article>
-                ))}
-              </div>
-              {ledger.role === "Treasurer" && (
-                <section key={event}>
+              <nav className="page-nav" aria-label="Workspace pages">
+                <button
+                  type="button"
+                  className={section === "overview" ? "is-active" : undefined}
+                  onClick={() => navigateSection("overview")}
+                >
+                  Overview
+                </button>
+                {ledger.role === "Member" && (
+                  <button
+                    type="button"
+                    className={section === "submit" ? "is-active" : undefined}
+                    onClick={() => navigateSection("submit")}
+                  >
+                    Submit claim
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={section === "claims" ? "is-active" : undefined}
+                  onClick={() => navigateSection("claims")}
+                >
+                  Claims ({ledger.claims.length})
+                </button>
+                {ledger.role !== "Member" && (
+                  <button
+                    type="button"
+                    className={section === "priorities" ? "is-active" : undefined}
+                    onClick={() => navigateSection("priorities")}
+                  >
+                    Funding order
+                  </button>
+                )}
+                {ledger.role !== "Member" && (
+                  <button
+                    type="button"
+                    className={section === "review" ? "is-active" : undefined}
+                    onClick={() => navigateSection("review")}
+                  >
+                    Review desk{desk ? " · " + desk.claim.title : ""}
+                  </button>
+                )}
+                {ledger.role === "Treasurer" && (
+                  <button
+                    type="button"
+                    className={section === "controls" ? "is-active" : undefined}
+                    onClick={() => navigateSection("controls")}
+                  >
+                    Treasurer controls
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={section === "history" ? "is-active" : undefined}
+                  onClick={() => navigateSection("history")}
+                >
+                  Decision history ({ledger.audit.length})
+                </button>
+              </nav>
+
+              {section === "overview" && (
+                <section className="section-page">
+                  <div className="section-page-head">
+                    <h2>{ledger.budget.name} · Budget overview</h2>
+                  </div>
+                  <div className="metrics">
+                    {[
+                      ["Budget", money(ledger.budget.budgetPaise)],
+                      ["Remaining", money(ledger.budget.remainingPaise)],
+                      ["Pending claims", pending.length],
+                    ].map(([label, value]) => (
+                      <article key={label}>
+                        <small>{label}</small>
+                        <strong>{value}</strong>
+                      </article>
+                    ))}
+                  </div>
+                  <div className="overview-cards">
+                    <article>
+                      <h3>Claims ledger</h3>
+                      <p>
+                        View all {ledger.claims.length} claim(s) for this event,
+                        download receipts, or reply to clarifications.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => navigateSection("claims")}
+                      >
+                        Open Claims page
+                      </button>
+                    </article>
+                    {ledger.role === "Member" ? (
+                      <article>
+                        <h3>Submit expense claim</h3>
+                        <p>
+                          Upload a fictional receipt (up to 1 MiB) and submit a
+                          new reimbursement claim.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => navigateSection("submit")}
+                        >
+                          Open Submit claim page
+                        </button>
+                      </article>
+                    ) : (
+                      <>
+                        <article>
+                          <h3>Funding priority &amp; Review Desk</h3>
+                          <p>
+                            Inspect Naive Bayes priority rankings, exact-match
+                            SHA-256 warnings, and per-claim budget projections.
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => navigateSection("priorities")}
+                          >
+                            Open Funding order page
+                          </button>
+                        </article>
+                        {ledger.role === "Treasurer" && (
+                          <article>
+                            <h3>Treasurer controls &amp; CSV</h3>
+                            <p>
+                              Create events, assign member/approver accounts,
+                              adjust budgets, and export Closeout CSV.
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => navigateSection("controls")}
+                            >
+                              Open Treasurer controls page
+                            </button>
+                          </article>
+                        )}
+                      </>
+                    )}
+                    <article>
+                      <h3>Decision history</h3>
+                      <p>
+                        Inspect all {ledger.audit.length} immutable{" "}
+                        <code>AUDIT#</code> records for this event.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => navigateSection("history")}
+                      >
+                        Open Decision history page
+                      </button>
+                    </article>
+                  </div>
+                </section>
+              )}
+
+              {section === "controls" && ledger.role === "Treasurer" && (
+                <section className="section-page" key={event}>
                   <h2>Treasurer controls</h2>
                   <p className="guide-hint">
                     Every budget update, access change, and approval increments
                     the event&apos;s optimistic lock version in DynamoDB. Cuts
                     below already-approved spending are rejected.
                   </p>
+                  <details>
+                    <summary>Create an event</summary>
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const f = new FormData(e.currentTarget);
+                        void run(async () => {
+                          const id = crypto.randomUUID();
+                          await request(
+                            "/create",
+                            {
+                              name: f.get("name"),
+                              amountPaise: Math.round(
+                                Number(f.get("amount")) * 100,
+                              ),
+                            },
+                            id,
+                          );
+                          set(undefined);
+                          setDesk(undefined);
+                          setEvent(id);
+                          navigateSection("overview");
+                        });
+                      }}
+                    >
+                      <label>
+                        Event name
+                        <input name="name" required maxLength={100} />
+                      </label>
+                      <label>
+                        Budget (₹)
+                        <input
+                          name="amount"
+                          type="number"
+                          min="0"
+                          step=".01"
+                          required
+                        />
+                      </label>
+                      <button disabled={busy}>Create event</button>
+                    </form>
+                  </details>
                   <details>
                     <summary>Manage assigned accounts</summary>
                     <p className="guide-hint">
@@ -808,9 +1021,45 @@ export default function LiveLedger() {
                   </p>
                 </section>
               )}
-              {desk && ledger.role !== "Member" && (
+              {section === "review" && ledger.role !== "Member" && !desk && (
+                <section className="section-page">
+                  <div className="section-page-head">
+                    <h2>Treasurer Review Desk</h2>
+                    <button
+                      type="button"
+                      onClick={() => navigateSection("claims")}
+                    >
+                      Back to Claims
+                    </button>
+                  </div>
+                  <p className="guide-hint">
+                    Select any claim below to open it inside the Review Desk:
+                  </p>
+                  {!ledger.claims.length ? (
+                    <p>No claims in this event yet.</p>
+                  ) : (
+                    ledger.claims.map((c) => (
+                      <article className="entry" key={c.id}>
+                        <div>
+                          <b>{c.title}</b>
+                          <p>
+                            {c.status} · {money(c.amountPaise)}
+                          </p>
+                        </div>
+                        <button
+                          disabled={busy}
+                          onClick={() => run(() => loadLiveDesk(event, c.id))}
+                        >
+                          Open Review Desk
+                        </button>
+                      </article>
+                    ))
+                  )}
+                </section>
+              )}
+              {section === "review" && desk && ledger.role !== "Member" && (
                 <section
-                  className="review-desk"
+                  className="review-desk section-page"
                   id="live-review-desk"
                   aria-label="Treasurer Review Desk"
                 >
@@ -848,6 +1097,7 @@ export default function LiveLedger() {
                         onClick={() => {
                           setDesk(undefined);
                           setDeskReceipt(undefined);
+                          navigateSection("claims");
                         }}
                       >
                         Close
@@ -1037,8 +1287,8 @@ export default function LiveLedger() {
                       ))}
                 </section>
               )}
-              {ledger.role !== "Member" && (
-                <section>
+              {section === "priorities" && ledger.role !== "Member" && (
+                <section className="section-page">
                   <h2>Event funding order</h2>
                   <p>
                     The text classifier estimates operational importance. Nearer
@@ -1047,71 +1297,78 @@ export default function LiveLedger() {
                   {ranking(ledger.ranking)}
                 </section>
               )}
-              {ledger.role === "Member" && (
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    const form = e.currentTarget,
-                      f = new FormData(form);
-                    void run(async () => {
-                      const file = f.get("receipt") as File;
-                      const receiptFields = await encodeReceiptFile(file);
-                      await request("/claims", {
-                        title: f.get("title"),
-                        purpose: f.get("purpose"),
-                        deadline: f.get("deadline"),
-                        amountPaise: Math.round(Number(f.get("amount")) * 100),
-                        ...receiptFields,
+              {section === "submit" && ledger.role === "Member" && (
+                <section className="section-page">
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const form = e.currentTarget,
+                        f = new FormData(form);
+                      void run(async () => {
+                        const file = f.get("receipt") as File;
+                        const receiptFields = await encodeReceiptFile(file);
+                        await request("/claims", {
+                          title: f.get("title"),
+                          purpose: f.get("purpose"),
+                          deadline: f.get("deadline"),
+                          amountPaise: Math.round(
+                            Number(f.get("amount")) * 100,
+                          ),
+                          ...receiptFields,
+                        });
+                        set(await request());
+                        form.reset();
+                        say("Claim submitted");
+                        navigateSection("claims");
                       });
-                      set(await request());
-                      form.reset();
-                      say("Claim submitted");
-                    });
-                  }}
-                >
-                  <h2>Submit a claim</h2>
-                  <p className="guide-hint">
-                    Uploaded receipts go straight to private S3 and receive a
-                    server-side SHA-256 fingerprint. Our built-in Naive Bayes
-                    classifier ranks safety/essential needs ahead of optional
-                    items without using identity or timestamps.
-                  </p>
-                  <label>
-                    Description
-                    <input name="title" required maxLength={100} />
-                  </label>
-                  <label>
-                    Work purpose
-                    <input
-                      name="purpose"
-                      maxLength={500}
-                      placeholder="What depends on this expense?"
-                    />
-                  </label>
-                  <label>
-                    Needed by
-                    <input type="date" name="deadline" />
-                  </label>
-                  <label>
-                    Amount (₹)
-                    <input
-                      name="amount"
-                      required
-                      type="number"
-                      min=".01"
-                      max="9999999"
-                      step=".01"
-                    />
-                  </label>
-                  <label>
-                    Fictional receipt (optional, 1 MB)
-                    <input name="receipt" type="file" />
-                  </label>
-                  <button disabled={busy}>Submit claim</button>
-                </form>
+                    }}
+                  >
+                    <h2>Submit a claim</h2>
+                    <p className="guide-hint">
+                      Uploaded receipts go straight to private S3 and receive a
+                      server-side SHA-256 fingerprint. Our built-in Naive Bayes
+                      classifier ranks safety/essential needs ahead of optional
+                      items without using identity or timestamps.
+                    </p>
+                    <label>
+                      Description
+                      <input name="title" required maxLength={100} />
+                    </label>
+                    <label>
+                      Work purpose
+                      <input
+                        name="purpose"
+                        maxLength={500}
+                        placeholder="What depends on this expense?"
+                      />
+                    </label>
+                    <label>
+                      Needed by
+                      <input type="date" name="deadline" />
+                    </label>
+                    <label>
+                      Amount (₹)
+                      <input
+                        name="amount"
+                        required
+                        type="number"
+                        min=".01"
+                        max="9999999"
+                        step=".01"
+                      />
+                    </label>
+                    <label>
+                      Fictional receipt (optional, 1 MB)
+                      <input name="receipt" type="file" />
+                    </label>
+                    <button disabled={busy}>Submit claim</button>
+                  </form>
+                </section>
               )}
-              <section>
-                <h2>Claims</h2>
+              {section === "claims" && (
+                <section className="section-page">
+                  <h2>Claims</h2>
+                  {!ledger.claims.length && <p>No claims yet.</p>}
                 {ledger.claims.map((c) => (
                   <article className="entry" key={c.id}>
                     <div>
@@ -1131,7 +1388,10 @@ export default function LiveLedger() {
                       <button
                         disabled={busy}
                         onClick={() =>
-                          run(() => loadLiveDesk(event, c.id))
+                          run(async () => {
+                            await loadLiveDesk(event, c.id);
+                            navigateSection("review");
+                          })
                         }
                       >
                         Open Review Desk
@@ -1233,187 +1493,34 @@ export default function LiveLedger() {
                   </article>
                 ))}
               </section>
-              <section>
-                <h2>Decision history</h2>
-                <p className="guide-hint">
-                  Every creation, budget edit, approval, clarification,
-                  duplicate acknowledgement, and rejection writes an append-only
-                  AUDIT# record inside the same DynamoDB transaction.
-                </p>
-                {ledger.audit.length === 0
-                  ? "No decisions recorded."
-                  : ledger.audit.map((a) => (
-                      <p key={a.SK}>
-                        {ledger.claims.find((c) => c.id === a.claimId)?.title} ·{" "}
-                        {a.action} · {a.reason}{" "}
-                        {new Date(a.timestamp).toLocaleString()} · Recorded by{" "}
-                        {a.approver}
-                      </p>
-                    ))}
-              </section>
+              )}
+              {section === "history" && (
+                <section className="section-page">
+                  <h2>Decision history</h2>
+                  <p className="guide-hint">
+                    Every creation, budget edit, approval, clarification,
+                    duplicate acknowledgement, and rejection writes an append-only
+                    AUDIT# record inside the same DynamoDB transaction.
+                  </p>
+                  {ledger.audit.length === 0
+                    ? "No decisions recorded."
+                    : ledger.audit.map((a) => (
+                        <p key={a.SK}>
+                          {ledger.claims.find((c) => c.id === a.claimId)?.title} ·{" "}
+                          {a.action} · {a.reason}{" "}
+                          {new Date(a.timestamp).toLocaleString()} · Recorded by{" "}
+                          {a.approver}
+                        </p>
+                      ))}
+                </section>
+              )}
             </>
           )}
         </>
       )}
       {token && <p role="status">{busy ? "Loading ledger…" : msg}</p>}
-      <section
-        className="judge-guide"
-        id="how-it-works"
-        aria-label="How Club Treasury Works"
-      >
-        <small>JUDGE &amp; ARCHITECTURE GUIDE</small>
-        <h2>How Club Treasury works end to end</h2>
-        <p>
-          Club Treasury solves lost campus club receipts, opaque reimbursement
-          delays, and untracked event overspending using a serverless AWS
-          financial ledger—recording commitments without ever moving real money.
-        </p>
-
-        <div className="guide-grid">
-          <article>
-            <h3>
-              <span className="step-num">1</span>Role &amp; Access Isolation
-            </h3>
-            <p>
-              API Gateway validates Amazon Cognito JWTs on every route. Event
-              endpoints check both Cognito group role and explicit assignment
-              (or approved group membership in{" "}
-              <a href="/community/">/community/</a>). Unassigned accounts receive
-              HTTP <code>403</code> on ledgers, reviews, and receipts.
-            </p>
-          </article>
-          <article>
-            <h3>
-              <span className="step-num">2</span>Private S3 &amp; SHA-256 Match
-            </h3>
-            <p>
-              Uploaded receipt bytes (up to 1 MiB) are stored in a private
-              Sydney S3 bucket and hashed server-side with SHA-256. Re-uploading
-              the exact same file—even under a different filename—triggers an{" "}
-              <b>Exact file match</b> warning on the Review Desk. Replacing a
-              receipt during clarification clears stale fingerprints.
-            </p>
-          </article>
-          <article>
-            <h3>
-              <span className="step-num">3</span>Priority Ranking Classifier
-            </h3>
-            <p>
-              A lightweight multinomial Naive Bayes text classifier inside the
-              Lambda scores claim descriptions and urgency deadlines—ranking
-              mandatory safety/operational expenses ahead of optional souvenirs
-              without using member identities or submission timestamps.
-            </p>
-          </article>
-          <article>
-            <h3>
-              <span className="step-num">4</span>Review Desk &amp; Budget Math
-            </h3>
-            <p>
-              Treasurers inspect the private receipt preview, exact-match alert,
-              and integer-paise budget breakdown (Allocated, Approved, Pending,
-              Available, and Other pending—counting the selected claim once)
-              with the projected balance shown right beside <b>Approve</b>.
-            </p>
-          </article>
-          <article>
-            <h3>
-              <span className="step-num">5</span>Atomic Approvals &amp; CSV
-            </h3>
-            <p>
-              Approving runs a single DynamoDB{" "}
-              <code>TransactWriteItems</code> checking the event{" "}
-              <code>version</code>, claim <code>Pending</code> state, duplicate
-              acknowledgement, and <code>remainingPaise &gt;= amount</code>.
-              Concurrent approvals or tab retries fail safely with{" "}
-              <code>409</code> and auto-refresh. Treasurers export strictly
-              approved expenses via formula-safe <b>Closeout CSV</b>.
-            </p>
-          </article>
-          <article>
-            <h3>
-              <span className="step-num">6</span>Core Security Guardrails
-            </h3>
-            <p>
-              <b>Ledger-Only:</b> Zero Stripe/Razorpay/bank payout SDKs—funds
-              are never moved by the app. <b>Audit Trail:</b> Every action
-              writes an append-only <code>AUDIT#</code> item with actor, reason,
-              UTC timestamp, and duplicate acknowledgement metadata.
-            </p>
-          </article>
-        </div>
-
-        <div className="guide-table-wrap">
-          <table className="guide-table">
-            <thead>
-              <tr>
-                <th>Surface</th>
-                <th>How Judges Access It</th>
-                <th>What It Demonstrates</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td>
-                  <b>Live Demo Ledger (/)</b>
-                </td>
-                <td>
-                  Enter username (<code>treasurer</code>, <code>member</code>,{" "}
-                  <code>reviewer-a</code>, or <code>reviewer-b</code>) + single
-                  public password <code>CodeQuest#2026</code>
-                </td>
-                <td>
-                  Real AWS Cognito + API Gateway + DynamoDB + S3 flow: create
-                  events, submit claims &amp; duplicate receipts, Review Desk
-                  budget preview, clarification replies, concurrent lock, and
-                  Closeout CSV.
-                </td>
-              </tr>
-              <tr>
-                <td>
-                  <b>Offline Simulation (/)</b>
-                </td>
-                <td>
-                  Click <b>Or open offline practice simulation</b> (no login)
-                </td>
-                <td>
-                  Browser-only ₹3,000 budget rehearsal showing safety permit
-                  priority and insufficient-funds blocking.
-                </td>
-              </tr>
-              <tr>
-                <td>
-                  <b>Community Workspace (/community/)</b>
-                </td>
-                <td>
-                  <a href="/community/">Open /community/</a> and click{" "}
-                  <b>Continue with Google</b> + SES OTP
-                </td>
-                <td>
-                  Federated Google OAuth, SES email OTP onboarding, Main
-                  Treasurer club oversight, Sub-Treasurer group creation, join
-                  &amp; transfer approvals, Review Desk, and Closeout CSV.
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-
-        <p className="guide-hint">
-          <b>2-Minute Judge Test Script:</b> (1) Sign in as{" "}
-          <code>treasurer</code> / <code>CodeQuest#2026</code>, open an event or
-          create one with ₹3,000 and assign <code>member</code> &amp;{" "}
-          <code>reviewer-a</code>. (2) Sign in as <code>member</code> and
-          submit two ₹2,000 claims (attach the same file twice under different
-          names to see duplicate detection). (3) Sign in as{" "}
-          <code>reviewer-a</code> or <code>treasurer</code>, open{" "}
-          <b>Review Desk</b> to inspect the exact-match warning and projected
-          ₹1,000 balance, test <b>Request clarification</b> or approve the
-          highest-ranked claim with acknowledgement. (4) Export{" "}
-          <b>approved expenses CSV</b> and confirm only the single approved
-          claim appears.
-        </p>
-      </section>
     </main>
+    <HowItWorksModal open={howOpen} onClose={() => setHowOpen(false)} />
+    </>
   );
 }

@@ -143,3 +143,39 @@ iframe.desk-receipt{height:320px}
 .live .guide-table tr:last-child td{border-bottom:0}
 .live .mast-links{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
 .live .mast-links a{text-decoration:underline;color:#174f3f}
+.live .mast-links .guide-trigger{background:#e5f1eb;color:#143d30;border:1px solid #9dc0b0;padding:6px 12px;min-height:34px;border-radius:999px;font-size:13px;font-weight:650}
+.live .mast-links .guide-trigger:hover{background:#174f3f;color:#fff;border-color:#174f3f}
+.live .page-nav{display:flex;flex-wrap:wrap;gap:8px;margin:18px 0 22px;padding:10px 12px;background:#f9fcfa;border:1px solid #cbd7d0;border-radius:14px;box-shadow:0 4px 14px #0d34260d}
+.live .page-nav button{background:#edf5f0;color:#173f32;border:1px solid #bdd2c6;border-radius:10px;padding:8px 14px;min-height:38px;font-size:13.5px;font-weight:650}
+.live .page-nav button:hover:not(:disabled){background:#d9ece2;border-color:#8eb9a3}
+.live .page-nav button.is-active{background:#174f3f;color:#fff;border-color:#174f3f;box-shadow:0 4px 10px #174f3f2e}
+.live .section-page{margin:16px 0 24px;animation:treasury-enter .25s ease-out both}
+.live .section-page-head{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:14px}
+.live .section-page-head h2{margin:0}
+.live .overview-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr));gap:12px;margin:16px 0}
+.live .overview-cards article{display:flex;flex-direction:column;justify-content:space-between;gap:10px;margin:0}
+.live .overview-cards h3{margin:0;font-size:17px;font-weight:700;color:#143d30}
+.live .overview-cards p{margin:0;color:#476356;font-size:13.5px}
+.how-modal-backdrop{position:fixed;inset:0;z-index:9999;display:grid;place-items:center;padding:clamp(12px,3vw,32px);background:rgba(6,24,19,.8);backdrop-filter:blur(8px);overflow:hidden}
+.how-modal-dialog{width:min(960px,100%);max-height:90vh;overflow-y:auto;background:#f9fcfa;color:#17342c;border:1px solid #9dc0b0;border-radius:22px;padding:clamp(18px,3vw,30px);box-shadow:0 28px 80px rgba(3,16,12,.55);animation:treasury-enter .22s ease-out both}
+.how-modal-head{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;padding-bottom:14px;border-bottom:1px solid #cbd7d0;margin-bottom:14px}
+.how-modal-head small{display:block;color:#497467;letter-spacing:.12em;font-size:11px;font-weight:750;margin-bottom:4px}
+.how-modal-head h2{margin:0;font-size:clamp(20px,3vw,26px);font-weight:700;letter-spacing:-.03em;color:#11362b}
+.how-modal-close{display:inline-flex;align-items:center;gap:6px;background:#174f3f;color:#fff;border:0;border-radius:10px;padding:8px 14px;min-height:38px;font-weight:650;cursor:pointer}
+.how-modal-close:hover{background:#246a54}
+.how-modal-lead{color:#415b50;margin:0 0 14px;line-height:1.55}
+.how-modal-dialog .guide-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr));gap:12px;margin:14px 0}
+.how-modal-dialog .guide-grid article{margin:0;background:#fff;border:1px solid #cbdcd1;border-radius:14px;padding:15px}
+.how-modal-dialog .guide-grid h3{font-size:15.5px;font-weight:700;margin:4px 0 6px;color:#143d30}
+.how-modal-dialog .guide-grid p{font-size:13.5px;color:#415b50;line-height:1.5;margin:0}
+.how-modal-dialog .step-num{display:inline-grid;place-items:center;width:23px;height:23px;border-radius:999px;background:#174f3f;color:#fff;font-size:12px;font-weight:700;margin-right:6px}
+.how-modal-dialog .guide-table-wrap{overflow-x:auto;margin:14px 0;border:1px solid #cbdcd1;border-radius:12px;background:#fff}
+.how-modal-dialog .guide-table{width:100%;border-collapse:collapse;font-size:13.5px;text-align:left}
+.how-modal-dialog .guide-table th,.how-modal-dialog .guide-table td{padding:10px 12px;border-bottom:1px solid #e3ece7;vertical-align:top}
+.how-modal-dialog .guide-table th{background:#eff6f2;color:#174f3f;font-weight:700}
+.how-modal-dialog .guide-table tr:last-child td{border-bottom:0}
+.how-modal-dialog .guide-hint{margin:10px 0 14px;padding:10px 12px;border-left:3px solid #247763;border-radius:6px;background:#eef6f2;color:#2c4d41;font-size:13px;line-height:1.55}
+.how-modal-dialog a{color:#174f3f;text-decoration:underline;font-weight:600}
+.how-modal-foot{display:flex;justify-content:flex-end;padding-top:10px;border-top:1px solid #cbd7d0}
+.how-modal-foot button{background:#174f3f;color:#fff;border:0;border-radius:10px;padding:10px 18px;font-weight:650;cursor:pointer}
+.how-modal-foot button:hover{background:#246a54}

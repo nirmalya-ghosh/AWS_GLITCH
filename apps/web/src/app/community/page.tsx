@@ -3,11 +3,13 @@
 import {
   useCallback,
   useEffect,
+  useRef,
   useState,
   type FormEvent,
   type ReactNode,
 } from "react";
 import { Landmark, ShieldCheck, Users, Wallet } from "lucide-react";
+import { HowItWorksModal } from "@/components/HowItWorksModal";
 
 const api = process.env.NEXT_PUBLIC_API_URL;
 const domain = process.env.NEXT_PUBLIC_COMMUNITY_COGNITO_DOMAIN;
@@ -233,8 +235,55 @@ export default function Community() {
   const [busy, setBusy] = useState(false),
     [message, setMessage] = useState(""),
     [error, setError] = useState("");
+  const [howOpen, setHowOpen] = useState(false);
+  type CommunitySection =
+    | "oversight"
+    | "groups"
+    | "group"
+    | "ledger"
+    | "submit"
+    | "review"
+    | "history";
+  const [section, setSection] = useState<CommunitySection>("groups");
+  const shellRef = useRef<HTMLElement>(null);
   const groupBase = "groups/" + groupId,
     eventBase = groupBase + "/events/" + eventId;
+  const navigateSection = useCallback(
+    (next: CommunitySection, replace = false) => {
+      setSection(next);
+      if (typeof window === "undefined") return;
+      const url = new URL(location.href);
+      if (url.searchParams.has("code")) return;
+      url.searchParams.set("section", next);
+      history[replace ? "replaceState" : "pushState"](null, "", url.toString());
+    },
+    [],
+  );
+  useEffect(() => {
+    const el = shellRef.current as (HTMLElement & { inert: boolean }) | null;
+    if (el) el.inert = howOpen;
+  }, [howOpen]);
+  useEffect(() => {
+    const syncSection = () => {
+      const q = new URLSearchParams(location.search);
+      if (q.has("code")) return;
+      const s = q.get("section");
+      if (
+        s === "oversight" ||
+        s === "groups" ||
+        s === "group" ||
+        s === "ledger" ||
+        s === "submit" ||
+        s === "review" ||
+        s === "history"
+      ) {
+        setSection(s);
+      }
+    };
+    syncSection();
+    window.addEventListener("popstate", syncSection);
+    return () => window.removeEventListener("popstate", syncSection);
+  }, []);
   const run = useCallback(async (job: () => Promise<void>) => {
     setBusy(true);
     setError("");
@@ -445,6 +494,7 @@ export default function Community() {
       setLedger(undefined);
       setEvent(event);
     }
+    navigateSection("review");
     void run(() => loadDesk(target, claim));
   }
   function review(
@@ -498,8 +548,35 @@ export default function Community() {
     profile?.requests?.filter((r) => r.status === "Pending") || [];
   const main = profile?.role === "Main Treasurer",
     staff = main || profile?.role === "Sub-Treasurer";
+  useEffect(() => {
+    if (!profile?.role) return;
+    const explicit = new URLSearchParams(location.search).get("section");
+    if (!explicit && profile.role === "Main Treasurer") {
+      setSection("oversight");
+    }
+  }, [profile?.role]);
+  useEffect(() => {
+    if (!profile?.role) return;
+    if (section === "oversight" && !main) navigateSection("groups", true);
+    else if (section === "group" && (!activeGroup || !group))
+      navigateSection("groups", true);
+    else if (
+      ["ledger", "submit", "review", "history"].includes(section) &&
+      (!activeGroup || !ledger)
+    ) {
+      navigateSection(activeGroup && group ? "group" : "groups", true);
+    } else if (
+      section === "submit" &&
+      (activeGroup?.archived || ledger?.role !== "Member")
+    ) {
+      navigateSection("ledger", true);
+    } else if (section === "review" && !group?.manager) {
+      navigateSection("ledger", true);
+    }
+  }, [section, main, activeGroup, group, ledger, profile?.role, navigateSection]);
   return (
-    <main className="live workspace">
+    <>
+    <main className="live workspace" ref={shellRef} aria-hidden={howOpen}>
       <header className="mast">
         <div className="wordmark">
           <i>
@@ -507,7 +584,16 @@ export default function Community() {
           </i>
           Club Treasury
         </div>
-        <a href="/">Practice and existing demo</a>
+        <span className="mast-links">
+          <button
+            type="button"
+            className="guide-trigger"
+            onClick={() => setHowOpen(true)}
+          >
+            How it works
+          </button>
+          <a href="/">Practice and existing demo</a>
+        </span>
       </header>
       <section className="workspace-hero">
         <small>CLUB WORKSPACE</small>
@@ -612,8 +698,75 @@ export default function Community() {
           </section>
         ) : (
           <>
-            {main && (
-              <section>
+            <nav className="page-nav" aria-label="Community workspace pages">
+              {main && (
+                <button
+                  type="button"
+                  className={section === "oversight" ? "is-active" : undefined}
+                  onClick={() => navigateSection("oversight")}
+                >
+                  Club oversight
+                </button>
+              )}
+              <button
+                type="button"
+                className={section === "groups" ? "is-active" : undefined}
+                onClick={() => navigateSection("groups")}
+              >
+                Club groups
+              </button>
+              {activeGroup && group && (
+                <button
+                  type="button"
+                  className={section === "group" ? "is-active" : undefined}
+                  onClick={() => navigateSection("group")}
+                >
+                  {group.group.name} · Events
+                </button>
+              )}
+              {activeGroup && ledger && (
+                <button
+                  type="button"
+                  className={section === "ledger" ? "is-active" : undefined}
+                  onClick={() => navigateSection("ledger")}
+                >
+                  {ledger.budget.name} · Claims &amp; priorities
+                </button>
+              )}
+              {activeGroup &&
+                ledger &&
+                !activeGroup.archived &&
+                ledger.role === "Member" && (
+                  <button
+                    type="button"
+                    className={section === "submit" ? "is-active" : undefined}
+                    onClick={() => navigateSection("submit")}
+                  >
+                    Submit claim
+                  </button>
+                )}
+              {activeGroup && ledger && group?.manager && (
+                <button
+                  type="button"
+                  className={section === "review" ? "is-active" : undefined}
+                  onClick={() => navigateSection("review")}
+                >
+                  Review Desk{desk ? " · " + desk.claim.title : ""}
+                </button>
+              )}
+              {activeGroup && ledger && (
+                <button
+                  type="button"
+                  className={section === "history" ? "is-active" : undefined}
+                  onClick={() => navigateSection("history")}
+                >
+                  Decision history
+                </button>
+              )}
+            </nav>
+
+            {main && section === "oversight" && (
+              <section className="section-page">
                 <h2>Club oversight</h2>
                 <div className="workspace-cards">
                   <article>
@@ -643,6 +796,7 @@ export default function Community() {
                           disabled={busy}
                           onClick={() => {
                             pick(r.group);
+                            navigateSection("group");
                             setTimeout(
                               () =>
                                 document
@@ -732,7 +886,13 @@ export default function Community() {
                             {money(totals.pending - totals.available)} short.
                           </p>
                         )}
-                        <button disabled={busy} onClick={() => pick(g.id)}>
+                        <button
+                          disabled={busy}
+                          onClick={() => {
+                            pick(g.id);
+                            navigateSection("group");
+                          }}
+                        >
                           Open group ledgers
                         </button>
                         {list
@@ -789,19 +949,23 @@ export default function Community() {
                 </details>
               </section>
             )}
-            <section>
-              <div className="tools">
-                <h2>
-                  <Users size={20} /> Club groups
-                </h2>
-                {(profile.groups || []).some((g) => g.allowed) && (
-                  <label>
-                    Active group
-                    <select
-                      value={groupId}
-                      disabled={busy}
-                      onChange={(e) => pick(e.target.value)}
-                    >
+            {section === "groups" && (
+              <section className="section-page">
+                <div className="tools">
+                  <h2>
+                    <Users size={20} /> Club groups
+                  </h2>
+                  {(profile.groups || []).some((g) => g.allowed) && (
+                    <label>
+                      Active group
+                      <select
+                        value={groupId}
+                        disabled={busy}
+                        onChange={(e) => {
+                          pick(e.target.value);
+                          if (e.target.value) navigateSection("group");
+                        }}
+                      >
                       <option value="">Choose a group</option>
                       {profile.groups
                         ?.filter((g) => g.allowed)
@@ -851,7 +1015,13 @@ export default function Community() {
                       <p>{g.description}</p>
                       {g.archived && <p>Archived</p>}
                       {g.allowed ? (
-                        <button disabled={busy} onClick={() => pick(g.id)}>
+                        <button
+                          disabled={busy}
+                          onClick={() => {
+                            pick(g.id);
+                            navigateSection("group");
+                          }}
+                        >
                           Open group
                         </button>
                       ) : (
@@ -901,8 +1071,9 @@ export default function Community() {
                 })}
               </div>
             </section>
-            {activeGroup && group && (
-              <section>
+            )}
+            {section === "group" && activeGroup && group && (
+              <section className="section-page">
                 <h2>{group.group.name}</h2>
                 <p>{group.group.description}</p>
                 {main && (
@@ -1094,6 +1265,7 @@ export default function Community() {
                             setLedger(undefined);
                             setEvent(event.id);
                           }
+                          navigateSection("ledger");
                         }}
                       >
                         Open ledger
@@ -1103,8 +1275,8 @@ export default function Community() {
                 </div>
               </section>
             )}
-            {activeGroup && ledger && (
-              <section>
+            {section === "ledger" && activeGroup && ledger && (
+              <section className="section-page">
                 <div className="tools">
                   <h2>{ledger.budget.name}</h2>
                   <button
@@ -1138,66 +1310,15 @@ export default function Community() {
                   </article>
                 </div>
                 {!activeGroup.archived && ledger.role === "Member" && (
-                  <Form
-                    submit={(f) =>
-                      void run(async () => {
-                        setLedger(
-                          await request<Ledger>(token, eventBase + "/claims", {
-                            title: f.get("title"),
-                            amountPaise: paise(f.get("amount")),
-                            category: f.get("category"),
-                            deadline: f.get("deadline"),
-                            purpose: f.get("purpose"),
-                            ...(await receiptData(
-                              f.get("file") as File | null,
-                            )),
-                          }),
-                        );
-                        await update(token);
-                        setMessage("Claim submitted.");
-                      })
-                    }
-                  >
-                    <h3>Submit a claim</h3>
-                    <label>
-                      Description
-                      <input name="title" required maxLength={100} />
-                    </label>
-                    <label>
-                      Amount in rupees
-                      <input
-                        name="amount"
-                        type="number"
-                        min=".01"
-                        max="9999999"
-                        step=".01"
-                        required
-                      />
-                    </label>
-                    <label>
-                      Category
-                      <select name="category">
-                        <option>Supplies</option>
-                        <option>Travel</option>
-                        <option>Food</option>
-                        <option>Venue</option>
-                        <option>Other</option>
-                      </select>
-                    </label>
-                    <label>
-                      Purpose
-                      <input name="purpose" maxLength={500} />
-                    </label>
-                    <label>
-                      Needed by
-                      <input name="deadline" type="date" />
-                    </label>
-                    <label>
-                      Fictional receipt
-                      <input name="file" type="file" />
-                    </label>
-                    <button disabled={busy}>Submit claim</button>
-                  </Form>
+                  <div className="tools" style={{ marginBottom: 14 }}>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => navigateSection("submit")}
+                    >
+                      Submit a new claim
+                    </button>
+                  </div>
                 )}
                 {group?.manager && (
                   <>
@@ -1274,12 +1395,181 @@ export default function Community() {
                     </button>
                   </div>
                 )}
-                {desk && group?.manager && (
-                  <section
-                    className="review-desk"
-                    id="review-desk"
-                    aria-label="Treasurer Review Desk"
+                <h3>Claims</h3>
+                {!ledger.claims.length && <p>No claims yet.</p>}
+                {ledger.claims.map((c) => (
+                  <article key={c.id}>
+                    <div className="tools">
+                      <b>{c.title}</b>
+                      <span>
+                        {c.status} · {money(c.amountPaise)}
+                      </span>
+                    </div>
+                    {c.reason && <p>{c.reason}</p>}
+                    {group?.manager ? (
+                      <button
+                        disabled={busy}
+                        onClick={() => openDesk(groupId, eventId, c.id)}
+                      >
+                        Open Review Desk
+                      </button>
+                    ) : (
+                      <>
+                        {c.receiptKey && (
+                          <button
+                            disabled={busy}
+                            onClick={() =>
+                              run(async () => {
+                                const file = await request<Receipt>(
+                                  token,
+                                  eventBase + "/claims/" + c.id + "/receipt",
+                                );
+                                download(
+                                  fileBlob(file),
+                                  file.name || "receipt",
+                                );
+                              })
+                            }
+                          >
+                            Download receipt
+                          </button>
+                        )}
+                        {!activeGroup.archived &&
+                          c.status === "Clarification requested" && (
+                            <Form submit={(f) => review(c.id, "reply", f)}>
+                              <label>
+                                Reply
+                                <input name="reason" required maxLength={500} />
+                              </label>
+                              <label>
+                                Corrected receipt (optional)
+                                <input name="file" type="file" />
+                              </label>
+                              <button disabled={busy}>Resubmit claim</button>
+                            </Form>
+                          )}
+                      </>
+                    )}
+                  </article>
+                ))}
+              </section>
+            )}
+            {section === "submit" &&
+              activeGroup &&
+              ledger &&
+              !activeGroup.archived &&
+              ledger.role === "Member" && (
+                <section className="section-page">
+                  <div className="section-page-head">
+                    <h2>{ledger.budget.name} · Submit a claim</h2>
+                    <button
+                      type="button"
+                      onClick={() => navigateSection("ledger")}
+                    >
+                      Back to ledger
+                    </button>
+                  </div>
+                  <Form
+                    submit={(f) =>
+                      void run(async () => {
+                        setLedger(
+                          await request<Ledger>(token, eventBase + "/claims", {
+                            title: f.get("title"),
+                            amountPaise: paise(f.get("amount")),
+                            category: f.get("category"),
+                            deadline: f.get("deadline"),
+                            purpose: f.get("purpose"),
+                            ...(await receiptData(
+                              f.get("file") as File | null,
+                            )),
+                          }),
+                        );
+                        await update(token);
+                        setMessage("Claim submitted.");
+                        navigateSection("ledger");
+                      })
+                    }
                   >
+                    <label>
+                      Description
+                      <input name="title" required maxLength={100} />
+                    </label>
+                    <label>
+                      Amount in rupees
+                      <input
+                        name="amount"
+                        type="number"
+                        min=".01"
+                        max="9999999"
+                        step=".01"
+                        required
+                      />
+                    </label>
+                    <label>
+                      Category
+                      <select name="category">
+                        <option>Supplies</option>
+                        <option>Travel</option>
+                        <option>Food</option>
+                        <option>Venue</option>
+                        <option>Other</option>
+                      </select>
+                    </label>
+                    <label>
+                      Purpose
+                      <input name="purpose" maxLength={500} />
+                    </label>
+                    <label>
+                      Needed by
+                      <input name="deadline" type="date" />
+                    </label>
+                    <label>
+                      Fictional receipt
+                      <input name="file" type="file" />
+                    </label>
+                    <button disabled={busy}>Submit claim</button>
+                  </Form>
+                </section>
+              )}
+            {section === "review" && activeGroup && ledger && group?.manager && !desk && (
+              <section className="section-page">
+                <div className="section-page-head">
+                  <h2>{ledger.budget.name} · Review Desk</h2>
+                  <button
+                    type="button"
+                    onClick={() => navigateSection("ledger")}
+                  >
+                    Back to ledger
+                  </button>
+                </div>
+                {!ledger.claims.length ? (
+                  <p>No claims yet.</p>
+                ) : (
+                  ledger.claims.map((c) => (
+                    <article key={c.id}>
+                      <div className="tools">
+                        <b>{c.title}</b>
+                        <span>
+                          {c.status} · {money(c.amountPaise)}
+                        </span>
+                      </div>
+                      <button
+                        disabled={busy}
+                        onClick={() => openDesk(groupId, eventId, c.id)}
+                      >
+                        Open Review Desk
+                      </button>
+                    </article>
+                  ))
+                )}
+              </section>
+            )}
+            {section === "review" && activeGroup && ledger && desk && group?.manager && (
+              <section
+                className="review-desk section-page"
+                id="review-desk"
+                aria-label="Treasurer Review Desk"
+              >
                     <div className="tools">
                       <div>
                         <small>TREASURER REVIEW DESK</small>
@@ -1309,6 +1599,7 @@ export default function Community() {
                           onClick={() => {
                             setDesk(undefined);
                             setDeskReceipt(undefined);
+                            navigateSection("ledger");
                           }}
                         >
                           Close
@@ -1503,64 +1794,17 @@ export default function Community() {
                     <History rows={[...desk.audit].reverse()} />
                   </section>
                 )}
-                <h3>Claims</h3>
-                {!ledger.claims.length && <p>No claims yet.</p>}
-                {ledger.claims.map((c) => (
-                  <article key={c.id}>
-                    <div className="tools">
-                      <b>{c.title}</b>
-                      <span>
-                        {c.status} · {money(c.amountPaise)}
-                      </span>
-                    </div>
-                    {c.reason && <p>{c.reason}</p>}
-                    {group?.manager ? (
-                      <button
-                        disabled={busy}
-                        onClick={() => openDesk(groupId, eventId, c.id)}
-                      >
-                        Open Review Desk
-                      </button>
-                    ) : (
-                      <>
-                        {c.receiptKey && (
-                          <button
-                            disabled={busy}
-                            onClick={() =>
-                              run(async () => {
-                                const file = await request<Receipt>(
-                                  token,
-                                  eventBase + "/claims/" + c.id + "/receipt",
-                                );
-                                download(
-                                  fileBlob(file),
-                                  file.name || "receipt",
-                                );
-                              })
-                            }
-                          >
-                            Download receipt
-                          </button>
-                        )}
-                        {!activeGroup.archived &&
-                          c.status === "Clarification requested" && (
-                            <Form submit={(f) => review(c.id, "reply", f)}>
-                              <label>
-                                Reply
-                                <input name="reason" required maxLength={500} />
-                              </label>
-                              <label>
-                                Corrected receipt (optional)
-                                <input name="file" type="file" />
-                              </label>
-                              <button disabled={busy}>Resubmit claim</button>
-                            </Form>
-                          )}
-                      </>
-                    )}
-                  </article>
-                ))}
-                <h3>Decision history</h3>
+            {section === "history" && activeGroup && ledger && (
+              <section className="section-page">
+                <div className="section-page-head">
+                  <h2>{ledger.budget.name} · Decision history</h2>
+                  <button
+                    type="button"
+                    onClick={() => navigateSection("ledger")}
+                  >
+                    Back to ledger
+                  </button>
+                </div>
                 <History rows={ledger.audit} />
               </section>
             )}
@@ -1568,6 +1812,8 @@ export default function Community() {
         )}
       </div>
     </main>
+    <HowItWorksModal open={howOpen} onClose={() => setHowOpen(false)} />
+    </>
   );
 }
 
