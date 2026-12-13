@@ -130,6 +130,7 @@ export default function LiveLedger() {
   const [sandbox, setSandbox] = useState<SandboxState>(() =>
     createInitialSandboxState("preloaded"),
   );
+  const [sandboxRestored, setSandboxRestored] = useState(false);
   const [activePersona, setActivePersona] = useState<PersonaId | null>(null);
   const [quickPersona, setQuickPersona] = useState<PersonaId | null>(null);
   const [selectedRoleInput, setSelectedRoleInput] =
@@ -157,6 +158,7 @@ export default function LiveLedger() {
   useEffect(() => {
     const loaded = loadSandboxState();
     setSandbox(loaded);
+    setSandboxRestored(true);
     const savedActive = sessionStorage.getItem(
       SESSION_PERSONA_KEY,
     ) as PersonaId | null;
@@ -188,8 +190,8 @@ export default function LiveLedger() {
   }, []);
 
   useEffect(() => {
-    saveSandboxState(sandbox);
-  }, [sandbox]);
+    if (sandboxRestored) saveSandboxState(sandbox);
+  }, [sandbox, sandboxRestored]);
 
   useEffect(() => {
     const el = shellRef.current as (HTMLElement & { inert: boolean }) | null;

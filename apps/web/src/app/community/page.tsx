@@ -286,7 +286,7 @@ async function refreshCommunityTokens(
   return runRefresh;
 }
 
-async function request<T>(
+async function sendRequest<T>(
   token: string,
   path: string,
   body?: object,
@@ -326,6 +326,22 @@ async function request<T>(
       { status: response.status },
     );
   return result as T;
+}
+const inFlightReads = new Map<string, Promise<unknown>>();
+function request<T>(token: string, path: string, body?: object): Promise<T> {
+  if (body) {
+    inFlightReads.clear();
+    return sendRequest<T>(token, path, body);
+  }
+  const key = token + ":" + path;
+  const pending = inFlightReads.get(key);
+  if (pending) return pending as Promise<T>;
+  const next = sendRequest<T>(token, path);
+  inFlightReads.set(key, next);
+  void next.finally(() => {
+    if (inFlightReads.get(key) === next) inFlightReads.delete(key);
+  }).catch(() => {});
+  return next;
 }
 function Form({
   submit,
