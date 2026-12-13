@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="630" viewBox="0 0 640 630" role="img" aria-labelledby="title desc">
+<title id="title">Club Treasury · Live AWS architecture</title>
+<desc id="desc">Members and reviewers use the Vercel frontend. Cognito returns an access token. API Gateway validates it and invokes Lambda. Lambda commits approvals to DynamoDB and accesses private receipts in S3.</desc>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#347568"/></marker></defs>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;fill:#193c35}.label{font-size:20px;font-weight:700}.detail{font-size:16px}.edge{fill:none;stroke:#347568;stroke-width:2;marker-end:url(#arrow)}.box{fill:#fff;stroke:#a8c4ba;stroke-width:1.4}</style>
+<rect x="1" y="1" width="638" height="628" rx="20" fill="#f3f7f4" stroke="#b8ccc3"/>
+<path d="M21 1H619Q639 1 639 21V88H1V21Q1 1 21 1" fill="#173e36"/>
+<text x="28" y="37" style="fill:#fff;font-size:25px;font-weight:700">Club Treasury</text>
+<text x="28" y="65" style="fill:#cfe9da;font-size:16px">Live approval workflow · Sydney (ap-southeast-2)</text>
+<g class="edge"><path d="M289 137H350"/><path d="M351 172H290"/><path d="M166 197V269"/><path d="M166 342V392"/><path d="M318 466V493H166V530"/><path d="M318 493H473V530"/></g>
+<rect class="box" x="28" y="114" width="260" height="83" rx="12"/><text class="label" x="43" y="144">Next.js on Vercel</text><text class="detail" x="43" y="169">Member or reviewer</text>
+<rect class="box" x="352" y="114" width="260" height="83" rx="12"/><text class="label" x="367" y="144">Amazon Cognito</text><text class="detail" x="367" y="169">Sign-in and access tokens</text>
+<rect class="box" x="28" y="270" width="580" height="72" rx="12"/><text class="label" x="43" y="300">Amazon API Gateway</text><text class="detail" x="43" y="325">Validates the token before invoking the handler</text>
+<rect class="box" x="28" y="393" width="580" height="73" rx="12"/><text class="label" x="43" y="423">AWS Lambda</text><text class="detail" x="43" y="448">Checks roles, claim status and available funds</text>
+<rect class="box" x="28" y="531" width="272" height="74" rx="12"/><text class="label" x="43" y="561">Amazon DynamoDB</text><text class="detail" x="43" y="586">Budget, claims and audit</text>
+<rect class="box" x="337" y="531" width="271" height="74" rx="12"/><text class="label" x="352" y="561">Amazon S3</text><text class="detail" x="352" y="586">Private receipt files</text>
+<text class="detail" x="179" y="239">Request with access token</text><text class="detail" x="178" y="373">Verified caller</text><text x="320" y="130" text-anchor="middle" style="font-size:13px">sign in</text><text x="320" y="191" text-anchor="middle" style="font-size:13px">token</text></svg>

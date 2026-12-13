@@ -25,16 +25,7 @@ On the original deployment machine, the team lead can copy the selected account'
 
 ## Follow one claim through the deployed system
 
-~~~mermaid
-flowchart LR
-    User[Member or reviewer] --> Web[Next.js on Vercel]
-    Web -->|Sign in| Auth[Amazon Cognito]
-    Auth -->|Access token| Web
-    Web -->|Bearer token| API[API Gateway HTTP API]
-    API -->|Verified identity| Fn[AWS Lambda]
-    Fn -->|Claims, balances and audit entries| DB[(DynamoDB)]
-    Fn -->|Private receipt objects| S3[(Amazon S3)]
-~~~
+[![Club Treasury architecture: the Vercel frontend authenticates with Cognito, then calls API Gateway and Lambda to update DynamoDB and access private S3 receipts.](docs/live-architecture.svg)](docs/live-architecture.svg)
 
 1. **Sign in.** Cognito authenticates the chosen demo account. The browser keeps its access token in session storage. API Gateway validates the JWT; Lambda checks the authenticated group for each write.
 2. **Open an event.** The frontend uses the event ID in the URL or the configured demo event. Lambda queries that event's DynamoDB partition with strongly consistent reads and returns the budget, claims and approval history.
