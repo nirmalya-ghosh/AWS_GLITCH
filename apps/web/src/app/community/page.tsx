@@ -930,6 +930,38 @@ export default function Community() {
     (!subOldestJoin ||
       (subOldestClaim!.claim.createdAt || "~") <=
         (subOldestJoin.timestamp || "~"));
+  async function decideClaimFromNotification(
+    targetGroupId: string,
+    targetEventId: string,
+    targetClaimId: string,
+    action: "approve" | "clarify" | "reject" | "reply",
+    rawReason: string,
+  ) {
+    const cleanReason =
+      rawReason.trim() ||
+      (action === "approve" ? "Approved via Notifications center" : "");
+    if (!cleanReason) {
+      throw new Error("Enter a reason above before submitting.");
+    }
+    const baseTarget = "groups/" + targetGroupId + "/events/" + targetEventId;
+    const latest = await request<Ledger>(token, baseTarget);
+    const updated = await request<Ledger>(
+      token,
+      baseTarget + "/claims/" + targetClaimId + "/" + action,
+      {
+        version: latest.budget.version,
+        reason: cleanReason,
+      },
+    );
+    if (eventId === targetEventId) setLedger(updated);
+    if (desk?.claim.id === targetClaimId) await loadDesk(baseTarget, targetClaimId);
+    await update(token);
+    setMessage(
+      action === "reply"
+        ? "Clarification response sent."
+        : `Claim ${action === "approve" ? "approved" : action === "reject" ? "rejected" : "updated"}.`,
+    );
+  }
   const communityNotifications: ActionNotificationItem[] = (() => {
     if (!profile?.role) return [];
     const items: ActionNotificationItem[] = [];
@@ -1060,19 +1092,68 @@ export default function Community() {
     }
     for (const item of unresolved) {
       if (!item.group.manager && !main) continue;
+      const isPending = item.claim.status === "Pending";
       items.push({
-        id: "claim-" + item.claim.id,
-        severity: "action",
+        id: "claim-" + item.claim.id + "-" + item.claim.status,
+        severity: isPending ? "action" : "info",
         badge:
           item.claim.status === "Clarification requested"
             ? "Awaiting clarification"
             : "Pending claim review",
         title: `${item.claim.title} · ${item.group.name}`,
-        detail: `Event: ${item.event.name} · ${item.claim.status} · ${ageLabel(item.claim.createdAt)}`,
+        detail: `Event: ${item.event.name} · ${item.claim.status} · ${money(item.event.remainingPaise)} remaining in event.`,
         timestamp: item.claim.createdAt,
+        metaChips: [ageLabel(item.claim.createdAt)],
+        noteLabel: "Decision reason (required to clarify or reject)",
+        notePlaceholder:
+          isPending && !item.group.archived
+            ? "Approval remark or clarification / rejection reason"
+            : undefined,
         actions: [
+          ...(isPending && !item.group.archived
+            ? [
+                {
+                  label: "Approve funding",
+                  onClick: (noteVal?: string) =>
+                    decideClaimFromNotification(
+                      item.group.id,
+                      item.event.id,
+                      item.claim.id,
+                      "approve",
+                      noteVal || "",
+                    ),
+                },
+                {
+                  label: "Request clarification",
+                  variant: "secondary" as const,
+                  requireNote: true,
+                  onClick: (noteVal?: string) =>
+                    decideClaimFromNotification(
+                      item.group.id,
+                      item.event.id,
+                      item.claim.id,
+                      "clarify",
+                      noteVal || "",
+                    ),
+                },
+                {
+                  label: "Reject",
+                  variant: "danger" as const,
+                  requireNote: true,
+                  onClick: (noteVal?: string) =>
+                    decideClaimFromNotification(
+                      item.group.id,
+                      item.event.id,
+                      item.claim.id,
+                      "reject",
+                      noteVal || "",
+                    ),
+                },
+              ]
+            : []),
           {
             label: "Open Review Desk",
+            variant: isPending && !item.group.archived ? "secondary" : "primary",
             onClick: () => {
               setNotifOpen(false);
               openDesk(item.group.id, item.event.id, item.claim.id);
@@ -1099,9 +1180,28 @@ export default function Community() {
         title: `Action needed: ${mc.claim.title}`,
         detail: `${mc.group.name} · ${mc.event.name}${mc.claim.reason ? ` — Reviewer note: "${mc.claim.reason}"` : ""}`,
         timestamp: mc.claim.createdAt,
+        noteLabel: "Your quick clarification reply",
+        notePlaceholder: "Respond here or open ledger to attach a corrected receipt",
         actions: [
+          ...(mc.group.archived
+            ? []
+            : [
+                {
+                  label: "Send reply",
+                  requireNote: true,
+                  onClick: (noteVal?: string) =>
+                    decideClaimFromNotification(
+                      mc.group.id,
+                      mc.event.id,
+                      mc.claim.id,
+                      "reply",
+                      noteVal || "",
+                    ),
+                },
+              ]),
           {
-            label: "Reply to clarification",
+            label: "Open event ledger",
+            variant: mc.group.archived ? "primary" : "secondary",
             onClick: () => {
               setNotifOpen(false);
               pick(mc.group.id);
@@ -1248,36 +1348,51 @@ export default function Community() {
           <GitHubRepoLink compact />
         </span>
       </header>
-      <section className="workspace-hero">
-        <small>CLUB WORKSPACE</small>
-        <h1>{activeGroup ? activeGroup.name : "Community workspace"}</h1>
-        <p>
-          {profile?.role ||
-            "Manage club groups, event budgets and reimbursements."}
-        </p>
+      <section className={token ? "workspace-bar" : "workspace-hero"}>
+        <div className="workspace-bar-left">
+          <div className="workspace-role-row">
+            {profile?.role && <span className="role-chip">{profile.role}</span>}
+            <small>CLUB WORKSPACE</small>
+          </div>
+          <h1>{activeGroup ? activeGroup.name : "Community workspace"}</h1>
+          <p className="workspace-bar-sub">
+            {profile?.email
+              ? `Signed in via Google as ${profile.displayName || profile.email}`
+              : "Manage club groups, event budgets and reimbursements."}
+          </p>
+        </div>
         {token && (
-          <div className="tools">
-            {profile?.role && (
+          <div className="workspace-bar-right">
+            <div className="workspace-action-group">
+              {profile?.role && (
+                <button
+                  type="button"
+                  className={
+                    "notif-trigger " +
+                    (communityNotifications.length > 0 ? "has-updates" : "")
+                  }
+                  disabled={busy}
+                  onClick={() => setNotifOpen(true)}
+                >
+                  <Bell size={16} aria-hidden="true" />
+                  Notifications &amp; actions
+                  <span className="notif-count">
+                    {communityNotifications.length}
+                  </span>
+                </button>
+              )}
               <button
                 type="button"
-                className={
-                  "notif-trigger " +
-                  (communityNotifications.length > 0 ? "has-updates" : "")
-                }
+                className="ghost-btn"
                 disabled={busy}
-                onClick={() => setNotifOpen(true)}
+                onClick={() => run(() => update(token))}
               >
-                <Bell size={16} aria-hidden="true" />
-                Notifications &amp; actions
-                <span className="notif-count">
-                  {communityNotifications.length}
-                </span>
+                Refresh workspace
               </button>
-            )}
-            <button onClick={logout}>Sign out</button>
-            <button disabled={busy} onClick={() => run(() => update(token))}>
-              Refresh workspace
-            </button>
+              <button type="button" className="ghost-btn" onClick={logout}>
+                Sign out
+              </button>
+            </div>
           </div>
         )}
       </section>
@@ -1708,8 +1823,7 @@ export default function Community() {
                           </button>
                           <button
                             type="button"
-                            className="secondary-btn"
-                            style={{ width: "auto", marginBottom: 0 }}
+                            className="danger-btn"
                             disabled={busy}
                             onClick={() =>
                               mutate("assign-role", {
@@ -2718,55 +2832,61 @@ export default function Community() {
               )}
             {section === "ledger" && activeGroup && ledger && (
               <section className="section-page" key={section}>
-                <div className="tools">
+                <div className="section-page-head">
                   <h2>{ledger.budget.name}</h2>
-                  <button
-                    disabled={busy}
-                    onClick={() =>
-                      run(async () => {
-                        setLedger(await request<Ledger>(token, eventBase));
-                        if (desk) await loadDesk(eventBase, desk.claim.id);
-                      })
+                  <div className="claim-actions">
+                    <button
+                      type="button"
+                      className="ghost-btn"
+                      disabled={busy}
+                      onClick={() =>
+                        run(async () => {
+                          setLedger(await request<Ledger>(token, eventBase));
+                          if (desk) await loadDesk(eventBase, desk.claim.id);
+                        })
+                      }
+                    >
+                      Refresh ledger
+                    </button>
+                  </div>
+                </div>
+                <div className="telemetry-panel">
+                  <div className="metrics">
+                    <article>
+                      <small>Allocated</small>
+                      <strong><AnimatedMoney paise={ledger.budget.budgetPaise} /></strong>
+                    </article>
+                    <article>
+                      <small>Remaining</small>
+                      <strong><AnimatedMoney paise={ledger.budget.remainingPaise} /></strong>
+                    </article>
+                    <article>
+                      <small>Spent</small>
+                      <strong>
+                        <AnimatedMoney
+                          paise={
+                            ledger.budget.budgetPaise -
+                            ledger.budget.remainingPaise
+                          }
+                        />
+                      </strong>
+                    </article>
+                  </div>
+                  <BudgetProgressBar
+                    allocatedPaise={ledger.budget.budgetPaise}
+                    approvedPaise={
+                      ledger.budget.budgetPaise - ledger.budget.remainingPaise
                     }
-                  >
-                    Refresh ledger
-                  </button>
+                    pendingPaise={ledger.claims
+                      .filter(
+                        (c) =>
+                          c.status === "Pending" ||
+                          c.status === "Clarification requested",
+                      )
+                      .reduce((sum, c) => sum + c.amountPaise, 0)}
+                    label={`${ledger.budget.name} budget progress`}
+                  />
                 </div>
-                <div className="metrics">
-                  <article>
-                    <small>Allocated</small>
-                    <strong><AnimatedMoney paise={ledger.budget.budgetPaise} /></strong>
-                  </article>
-                  <article>
-                    <small>Remaining</small>
-                    <strong><AnimatedMoney paise={ledger.budget.remainingPaise} /></strong>
-                  </article>
-                  <article>
-                    <small>Spent</small>
-                    <strong>
-                      <AnimatedMoney
-                        paise={
-                          ledger.budget.budgetPaise -
-                          ledger.budget.remainingPaise
-                        }
-                      />
-                    </strong>
-                  </article>
-                </div>
-                <BudgetProgressBar
-                  allocatedPaise={ledger.budget.budgetPaise}
-                  approvedPaise={
-                    ledger.budget.budgetPaise - ledger.budget.remainingPaise
-                  }
-                  pendingPaise={ledger.claims
-                    .filter(
-                      (c) =>
-                        c.status === "Pending" ||
-                        c.status === "Clarification requested",
-                    )
-                    .reduce((sum, c) => sum + c.amountPaise, 0)}
-                  label={`${ledger.budget.name} budget progress`}
-                />
                 {!activeGroup.archived && ledger.role === "Member" && (
                   <div className="tools" style={{ marginBottom: 14 }}>
                     <button
@@ -3390,8 +3510,7 @@ export default function Community() {
                             <button
                               type="submit"
                               value="clarify"
-                              className="secondary-btn"
-                              style={{ width: "auto", marginBottom: 0 }}
+                              className="ghost-btn"
                               disabled={busy}
                             >
                               Request clarification
@@ -3399,8 +3518,7 @@ export default function Community() {
                             <button
                               type="submit"
                               value="reject"
-                              className="secondary-btn"
-                              style={{ width: "auto", marginBottom: 0 }}
+                              className="danger-btn"
                               disabled={busy}
                             >
                               Reject
@@ -3544,18 +3662,19 @@ export default function Community() {
       </div>
     </main>
     <HowItWorksModal open={howOpen} onClose={() => setHowOpen(false)} />
-    <ActionNotificationsPopup
-      open={notifOpen}
-      onClose={() => setNotifOpen(false)}
-      title={
-        profile?.role
-          ? `${profile.role} · Notifications & Actions`
-          : "Community Notifications"
-      }
-      subtitle="All pending join requests, role applications, unresolved claims, clarification requests, and account updates appear here with direct action buttons."
-      items={communityNotifications}
-      busy={busy}
-      onDismissAll={
+      <ActionNotificationsPopup
+        open={notifOpen}
+        onClose={() => setNotifOpen(false)}
+        title={
+          profile?.role
+            ? `${profile.role} · Notifications & Actions`
+            : "Community Notifications"
+        }
+        subtitle="All pending join requests, role applications, unresolved claims, clarification requests, and account updates appear here with direct action buttons."
+        items={communityNotifications}
+        busy={busy}
+        onRefresh={token ? () => void run(() => update(token)) : undefined}
+        onDismissAll={
         (profile?.notices?.length ?? 0) > 0
           ? () =>
               void run(async () => {
@@ -3649,19 +3768,37 @@ function JoinDecisionItem({
 
 function History({ rows }: { rows: Audit[] }) {
   return rows.length ? (
-    <ul>
+    <ul className="audit-timeline">
       {rows.map((row) => (
-        <li key={row.SK}>
-          <b>{row.action}</b> · {new Date(row.timestamp).toLocaleString()}
-          {row.reason && " · " + row.reason}
-          {(row.reviewerEmail || row.actor || row.approver) &&
-            " · Actor " + (row.reviewerEmail || row.actor || row.approver)}
-          {row.affected && " · Affected " + row.affected}
-          {row.acknowledgedDuplicate &&
-            " · Exact file match acknowledged" +
-              (row.matchedClaimIds?.length
-                ? " (" + row.matchedClaimIds.join(", ") + ")"
-                : "")}
+        <li className="audit-row" key={row.SK}>
+          <span
+            className={
+              "audit-action-badge " +
+              (/reject|declin|remov|delet/i.test(row.action)
+                ? "is-reject"
+                : /clarif|archiv/i.test(row.action)
+                  ? "is-clarify"
+                  : "")
+            }
+          >
+            {row.action}
+          </span>
+          <div className="audit-body">
+            <b>{row.reason || row.action}</b>
+            <p>
+              {(row.reviewerEmail || row.actor || row.approver) &&
+                `Actor: ${row.reviewerEmail || row.actor || row.approver}`}
+              {row.affected && ` · Target: ${row.affected}`}
+              {row.acknowledgedDuplicate &&
+                " · Exact file match acknowledged" +
+                  (row.matchedClaimIds?.length
+                    ? " (" + row.matchedClaimIds.join(", ") + ")"
+                    : "")}
+            </p>
+          </div>
+          <time className="audit-time">
+            {new Date(row.timestamp).toLocaleString()}
+          </time>
         </li>
       ))}
     </ul>

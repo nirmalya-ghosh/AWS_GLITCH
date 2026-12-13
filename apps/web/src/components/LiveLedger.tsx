@@ -1,1186 +1,1571 @@
 "use client";
+
 import {
-  Landmark,
-  ShieldCheck,
   ArrowRight,
-  Eye,
-  EyeOff,
-  ReceiptText,
+  Bell,
+  Check,
   CheckCheck,
   Copy,
-  Check,
-  Bell,
+  Eye,
+  EyeOff,
+  Landmark,
+  ReceiptText,
+  RotateCcw,
+  ShieldCheck,
+  Sparkles,
+  Users,
+  Wallet,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, FormEvent } from "react";
-import { HowItWorksModal } from "@/components/HowItWorksModal";
-import { GitHubRepoLink } from "@/components/GitHubRepoLink";
+import {
+  FormEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   ActionNotificationsPopup,
   type ActionNotificationItem,
 } from "@/components/ActionNotificationsPopup";
 import {
-  ReceiptFileField,
-  encodeValidatedReceipt,
-} from "@/components/ReceiptFileField";
-import {
   AnimatedMoney,
   BudgetProgressBar,
   LiveAmountImpact,
 } from "@/components/BudgetVisuals";
-const base = process.env.NEXT_PUBLIC_API_URL!;
-const client = process.env.NEXT_PUBLIC_COGNITO_CLIENT_ID!;
-const money = (n: number) =>
-  (n / 100).toLocaleString("en-IN", { style: "currency", currency: "INR" });
-type Claim = {
-  id: string;
-  title: string;
-  amountPaise: number;
-  status: string;
-  receiptKey?: string;
-  reason?: string;
-  purpose?: string;
-  deadline?: string;
+import { GitHubRepoLink } from "@/components/GitHubRepoLink";
+import { HowItWorksModal } from "@/components/HowItWorksModal";
+import {
+  ReceiptFileField,
+  validateReceiptFile,
+} from "@/components/ReceiptFileField";
+import {
+  buildReviewPreview,
+  canManageGroup,
+  canViewGroup,
+  createInitialSandboxState,
+  generateCloseoutCsv,
+  loadSandboxState,
+  PERSONA_META,
+  rankEventClaims,
+  saveSandboxState,
+  sha256HexFromBytes,
+  type PersonaId,
+  type SandboxAudit,
+  type SandboxEvent,
+  type SandboxReceipt,
+  type SandboxRole,
+  type SandboxState,
+} from "@/lib/demo-sandbox";
+
+type SectionId =
+  | "oversight"
+  | "groups"
+  | "profile"
+  | "group"
+  | "ledger"
+  | "submit"
+  | "review"
+  | "history";
+
+const SESSION_PERSONA_KEY = "demo-active-persona-v1";
+const QUICK_PERSONA_KEY = "demo-quick-persona-v1";
+
+const money = (paise: number) =>
+  (paise / 100).toLocaleString("en-IN", {
+    style: "currency",
+    currency: "INR",
+  });
+
+const ageLabel = (iso: string) => {
+  const mins = Math.max(
+    1,
+    Math.round((Date.now() - new Date(iso).getTime()) / 60_000),
+  );
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.round(mins / 60);
+  if (hrs < 48) return `${hrs}h ago`;
+  return `${Math.round(hrs / 24)}d ago`;
 };
-type Priority = {
-  id: string;
-  eventName?: string;
-  title: string;
-  reason: string;
-  score: number;
-  amountPaise: number;
-  fund: boolean;
-};
-type Ledger = {
-  role: string;
-  ranking: Priority[];
-  budget: {
-    version: number;
-    name: string;
-    members?: string[];
-    approvers?: string[];
-    budgetPaise: number;
-    remainingPaise: number;
-  };
-  claims: Claim[];
-  audit: {
-    SK: string;
-    action: string;
-    reason?: string;
-    claimId?: string;
-    timestamp: string;
-    approver: string;
-    acknowledgedDuplicate?: boolean;
-    matchedClaimIds?: string[];
-  }[];
-};
-type ReviewDesk = {
-  claim: Claim;
-  version: number;
-  allocatedPaise: number;
-  approvedPaise: number;
-  pendingPaise: number;
-  availablePaise: number;
-  otherPendingPaise: number;
-  projectedPaise: number | null;
-  eligible: boolean;
-  blockingClaim?: { id: string; title: string } | null;
-  receiptCheckStatus?: "NO_RECEIPT" | "CHECKED" | "UNCHECKED_LEGACY";
-  uncheckedReceiptsCount?: number;
-  matches: {
-    claimId: string;
-    eventId: string;
-    title: string;
-    submittedAt: string;
-  }[];
-  audit: {
-    SK: string;
-    action: string;
-    reason?: string;
-    claimId?: string;
-    timestamp: string;
-    approver: string;
-    acknowledgedDuplicate?: boolean;
-    matchedClaimIds?: string[];
-  }[];
-};
-type Receipt = { data: string; type?: string; name?: string };
-function downloadBlob(data: Blob, name: string) {
+
+function downloadBlob(data: Blob, filename: string) {
   const url = URL.createObjectURL(data);
   const a = document.createElement("a");
   a.href = url;
-  a.download = name;
+  a.download = filename;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-function receiptBlob(receipt: Receipt) {
-  return new Blob(
-    [Uint8Array.from(atob(receipt.data), (c) => c.charCodeAt(0))],
-    { type: receipt.type || "application/octet-stream" },
-  );
+
+function receiptBlob(receipt: SandboxReceipt) {
+  const raw = atob(receipt.dataBase64);
+  const bytes = Uint8Array.from(raw, (c) => c.charCodeAt(0));
+  return new Blob([bytes], { type: receipt.type || "application/octet-stream" });
 }
-function parseJwtClaims(jwt: string): Record<string, unknown> {
-  try {
-    return JSON.parse(
-      atob(jwt.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")),
-    ) as Record<string, unknown>;
-  } catch {
-    return {};
+
+async function readSandboxReceipt(
+  file: File | null,
+  contextLabel = "claim",
+): Promise<SandboxReceipt | undefined> {
+  if (!file || !file.name) return undefined;
+  const err = validateReceiptFile(file, contextLabel);
+  if (err) throw new Error(err);
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const sha256 = await sha256HexFromBytes(bytes);
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
   }
+  return {
+    key: `demo/${crypto.randomUUID()}-${file.name}`,
+    name: file.name,
+    type: file.type || "application/octet-stream",
+    dataBase64: btoa(binary),
+    sha256,
+  };
 }
+
 export default function LiveLedger() {
-  const [event, setEvent] = useState(""),
-    [token, login] = useState(""),
-    [ledger, set] = useState<Ledger>(),
-    [busy, setBusy] = useState(false),
-    [msg, say] = useState("");
-  const [showPassword, show] = useState(false);
-  const [usernameInput, setUsernameInput] = useState("treasurer");
-  const [quickUser, setQuickUser] = useState("");
-  const refreshInFlightRef = useRef<Promise<string> | null>(null);
-  const [preview, openPreview] = useState(false),
-    [winner, approvePreview] = useState("");
-  const [directory, setDirectory] = useState<{ id: string; name: string }[]>(
-    [],
+  const [sandbox, setSandbox] = useState<SandboxState>(() =>
+    createInitialSandboxState("preloaded"),
   );
-  const [portfolio, setPortfolio] = useState<Priority[]>([]);
-  const [desk, setDesk] = useState<ReviewDesk>();
-  const [deskReceipt, setDeskReceipt] = useState<Receipt>();
-  const [deskPreviewUrl, setDeskPreviewUrl] = useState("");
+  const [activePersona, setActivePersona] = useState<PersonaId | null>(null);
+  const [quickPersona, setQuickPersona] = useState<PersonaId | null>(null);
+  const [selectedRoleInput, setSelectedRoleInput] =
+    useState<PersonaId>("treasurer");
+  const [showPassword, setShowPassword] = useState(false);
+  const [authError, setAuthError] = useState("");
+  const [statusMessage, setStatusMessage] = useState("");
+
+  const [section, setSection] = useState<SectionId>("oversight");
+  const [groupId, setGroupId] = useState("grp-tech");
+  const [eventId, setEventId] = useState("evt-techfest");
+  const [reviewClaimId, setReviewClaimId] = useState("");
+  const [copiedLink, setCopiedLink] = useState(false);
   const [howOpen, setHowOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const seenNotifSigRef = useRef("");
+  const shellRef = useRef<HTMLElement>(null);
+
   const [submitFile, setSubmitFile] = useState<File | null>(null);
   const [replyFiles, setReplyFiles] = useState<Record<string, File | null>>({});
-  const [targetClaimId, setTargetClaimId] = useState("");
-  const [copiedLink, setCopiedLink] = useState(false);
   const [claimRupeesInput, setClaimRupeesInput] = useState("");
   const [budgetRupeesInput, setBudgetRupeesInput] = useState("");
-  const autoDeskRef = useRef("");
-  type LiveSection =
-    | "overview"
-    | "claims"
-    | "submit"
-    | "priorities"
-    | "review"
-    | "controls"
-    | "history";
-  const [section, setSection] = useState<LiveSection>("overview");
-  const shellRef = useRef<HTMLElement>(null);
-  const tokenClaims = token ? parseJwtClaims(token) : {};
-  const groups: string[] = Array.isArray(tokenClaims["cognito:groups"])
-    ? (tokenClaims["cognito:groups"] as string[])
-    : [];
-  const activeUsername =
-    typeof tokenClaims.username === "string"
-      ? tokenClaims.username
-      : typeof tokenClaims["cognito:username"] === "string"
-        ? (tokenClaims["cognito:username"] as string)
-        : "";
-  const navigateSection = useCallback((next: LiveSection, replace = false) => {
-    setSection(next);
-    if (typeof window === "undefined") return;
-    const url = new URL(location.href);
-    if (next === "overview") url.searchParams.delete("section");
-    else url.searchParams.set("section", next);
-    history[replace ? "replaceState" : "pushState"](null, "", url.toString());
+  const [receiptPreviewUrl, setReceiptPreviewUrl] = useState("");
+
+  useEffect(() => {
+    const loaded = loadSandboxState();
+    setSandbox(loaded);
+    const savedActive = sessionStorage.getItem(
+      SESSION_PERSONA_KEY,
+    ) as PersonaId | null;
+    const savedQuick = sessionStorage.getItem(
+      QUICK_PERSONA_KEY,
+    ) as PersonaId | null;
+    if (savedQuick && PERSONA_META[savedQuick]) {
+      setQuickPersona(savedQuick);
+      setSelectedRoleInput(savedQuick);
+    }
+    if (savedActive && PERSONA_META[savedActive]) {
+      setActivePersona(savedActive);
+      const acct = loaded.accounts.find((a) => a.personaId === savedActive);
+      setSection(acct?.role === "Main Treasurer" ? "oversight" : "groups");
+    }
+    const params = new URLSearchParams(location.search);
+    const paramGroup = params.get("group");
+    const paramEvent = params.get("event");
+    if (paramGroup && loaded.groups.some((g) => g.id === paramGroup)) {
+      setGroupId(paramGroup);
+    } else if (loaded.groups[0]) {
+      setGroupId(loaded.groups[0].id);
+    }
+    if (paramEvent && loaded.events.some((e) => e.id === paramEvent)) {
+      setEventId(paramEvent);
+    } else if (loaded.events[0]) {
+      setEventId(loaded.events[0].id);
+    }
   }, []);
+
+  useEffect(() => {
+    saveSandboxState(sandbox);
+  }, [sandbox]);
+
   useEffect(() => {
     const el = shellRef.current as (HTMLElement & { inert: boolean }) | null;
     if (el) el.inert = howOpen || notifOpen;
   }, [howOpen, notifOpen]);
-  useEffect(() => {
-    const syncSection = () => {
-      const params = new URLSearchParams(location.search);
-      const s = params.get("section");
-      const c = params.get("claim") || "";
-      if (c) setTargetClaimId(c);
-      if (
-        s === "overview" ||
-        s === "claims" ||
-        s === "submit" ||
-        s === "priorities" ||
-        s === "review" ||
-        s === "controls" ||
-        s === "history"
-      ) {
-        setSection(s);
-      } else {
-        setSection("overview");
-      }
-    };
-    setEvent(
-      new URLSearchParams(location.search).get("event") ||
-        process.env.NEXT_PUBLIC_DEMO_EVENT!,
+
+  const currentAccount = useMemo(() => {
+    if (!activePersona) return null;
+    return (
+      sandbox.accounts.find((a) => a.personaId === activePersona) ||
+      sandbox.accounts[0]
     );
-    const savedToken = sessionStorage.getItem("treasury-token") || "";
-    const savedQuickUser = sessionStorage.getItem("treasury-quick-user") || "";
-    if (savedQuickUser) {
-      setQuickUser(savedQuickUser);
-      setUsernameInput(savedQuickUser);
-    }
-    if (savedToken) {
-      const exp = Number(parseJwtClaims(savedToken).exp || 0);
-      const hasRefresh = Boolean(sessionStorage.getItem("treasury-refresh"));
-      if (exp > 0 && exp * 1000 <= Date.now() + 60_000 && hasRefresh) {
-        void refreshDemoToken()
-          .then(() => {})
-          .catch(() => {
-            sessionStorage.removeItem("treasury-token");
-            sessionStorage.removeItem("treasury-refresh");
-            login("");
-          });
-      } else {
-        login(savedToken);
-      }
-    }
-    syncSection();
-    window.addEventListener("popstate", syncSection);
-    return () => window.removeEventListener("popstate", syncSection);
-  }, []);
-  async function refreshDemoToken(overrideRefreshToken?: string): Promise<string> {
-    if (!overrideRefreshToken && refreshInFlightRef.current) {
-      return refreshInFlightRef.current;
-    }
-    const rt =
-      overrideRefreshToken ||
-      sessionStorage.getItem("treasury-refresh") ||
-      "";
-    if (!rt) throw Error("No refresh token available.");
-    const task = (async () => {
-      const r = await fetch(
-        "https://cognito-idp.ap-southeast-2.amazonaws.com/",
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/x-amz-json-1.1",
-            "X-Amz-Target": "AWSCognitoIdentityProviderService.InitiateAuth",
-          },
-          body: JSON.stringify({
-            AuthFlow: "REFRESH_TOKEN_AUTH",
-            ClientId: client,
-            AuthParameters: {
-              REFRESH_TOKEN: rt,
-            },
-          }),
-        },
-      );
-      const d = await r.json();
-      if (!r.ok || !d.AuthenticationResult?.AccessToken) {
-        throw Error(d.message || "Unable to refresh demo session.");
-      }
-      const nextToken = String(d.AuthenticationResult.AccessToken);
-      const effectiveRefresh = String(d.AuthenticationResult.RefreshToken || rt);
-      sessionStorage.setItem("treasury-token", nextToken);
-      sessionStorage.setItem("treasury-refresh", effectiveRefresh);
-      sessionStorage.removeItem("treasury-quick-refresh");
-      const claims = parseJwtClaims(nextToken);
-      const resumedUser =
-        (typeof claims.username === "string" && claims.username) ||
-        (typeof claims["cognito:username"] === "string" &&
-          (claims["cognito:username"] as string)) ||
-        sessionStorage.getItem("treasury-quick-user") ||
-        "";
-      if (resumedUser) {
-        sessionStorage.setItem("treasury-user", resumedUser);
-        sessionStorage.setItem("treasury-quick-user", resumedUser);
-        setQuickUser(resumedUser);
-        setUsernameInput(resumedUser);
-      }
-      login(nextToken);
-      return nextToken;
-    })();
-    if (!overrideRefreshToken) {
-      refreshInFlightRef.current = task.finally(() => {
-        refreshInFlightRef.current = null;
-      });
-    }
-    return task;
-  }
+  }, [sandbox.accounts, activePersona]);
+
+  const isMainTreasurer = currentAccount?.role === "Main Treasurer";
+  const isStaff =
+    currentAccount?.role === "Main Treasurer" ||
+    currentAccount?.role === "Sub-Treasurer";
+
+  const activeGroup = useMemo(
+    () => sandbox.groups.find((g) => g.id === groupId),
+    [sandbox.groups, groupId],
+  );
+
+  const canViewActiveGroup = Boolean(
+    currentAccount &&
+      activeGroup &&
+      canViewGroup(sandbox, currentAccount, activeGroup),
+  );
+  const canManageActiveGroup = Boolean(
+    currentAccount && activeGroup && canManageGroup(currentAccount, activeGroup),
+  );
+
+  const activeGroupEvents = useMemo(
+    () =>
+      canViewActiveGroup
+        ? sandbox.events.filter((e) => e.groupId === groupId)
+        : [],
+    [canViewActiveGroup, sandbox.events, groupId],
+  );
+
+  const activeEvent = useMemo(
+    () =>
+      canViewActiveGroup
+        ? sandbox.events.find(
+            (e) => e.id === eventId && e.groupId === groupId,
+          )
+        : undefined,
+    [canViewActiveGroup, sandbox.events, eventId, groupId],
+  );
+
+  const activeEventClaims = useMemo(
+    () =>
+      activeEvent
+        ? sandbox.claims.filter((c) => c.eventId === activeEvent.id)
+        : [],
+    [activeEvent, sandbox.claims],
+  );
+
+  const activeEventRanking = useMemo(
+    () => (activeEvent ? rankEventClaims(activeEvent, activeEventClaims) : []),
+    [activeEvent, activeEventClaims],
+  );
+
+  const reviewPreview = useMemo(() => {
+    if (!currentAccount || !reviewClaimId) return null;
+    return buildReviewPreview(sandbox, currentAccount, reviewClaimId);
+  }, [sandbox, currentAccount, reviewClaimId]);
+
   useEffect(() => {
-    if (!token) return;
-    const exp = Number(parseJwtClaims(token).exp || 0);
-    if (!exp || !sessionStorage.getItem("treasury-refresh")) return;
-    const delayMs = Math.max(
-      15_000,
-      Math.min(exp * 1000 - Date.now() - 180_000, 21_600_000),
-    );
-    const timer = window.setTimeout(() => {
-      void refreshDemoToken().catch(() => {});
-    }, delayMs);
-    return () => window.clearTimeout(timer);
-  }, [token]);
-  async function request(path = "", body?: object, target = event) {
-    let activeToken = token || sessionStorage.getItem("treasury-token") || "";
-    const exp = Number(parseJwtClaims(activeToken).exp || 0);
-    if (
-      activeToken &&
-      exp > 0 &&
-      exp * 1000 <= Date.now() + 90_000 &&
-      sessionStorage.getItem("treasury-refresh")
-    ) {
-      try {
-        activeToken = await refreshDemoToken();
-      } catch {
-        // Proceed with current token and let the 401 handler reset cleanly if rejected.
-      }
+    if (activeEvent) {
+      setBudgetRupeesInput((activeEvent.budgetPaise / 100).toFixed(2));
     }
-    const callFetch = (bearer: string) =>
-      fetch(base + "/events/" + encodeURIComponent(target) + path, {
-        method: body ? "POST" : "GET",
-        headers: {
-          Authorization: "Bearer " + bearer,
-          ...(body ? { "Content-Type": "application/json" } : {}),
-        },
-        body: body ? JSON.stringify(body) : undefined,
-        cache: "no-store",
-      });
-    let r = await callFetch(activeToken);
-    if (r.status === 401 && sessionStorage.getItem("treasury-refresh")) {
-      try {
-        const refreshed = await refreshDemoToken();
-        r = await callFetch(refreshed);
-      } catch {
-        // Fall through to standard 401 cleanup below.
-      }
-    }
-    const data = await r.json();
-    if (!r.ok) {
-      if (r.status === 401) {
-        sessionStorage.removeItem("treasury-token");
-        sessionStorage.removeItem("treasury-refresh");
-        login("");
-        set(undefined);
-        setDesk(undefined);
-        setDeskReceipt(undefined);
-      }
-      throw Object.assign(Error(data.error || data.message || "Request failed"), {
-        status: r.status,
-      });
-    }
-    return data;
-  }
+  }, [activeEvent?.id, activeEvent?.budgetPaise]);
+
   useEffect(() => {
-    setDeskPreviewUrl("");
+    setReceiptPreviewUrl("");
+    const rec = reviewPreview?.claim.receipt;
+    if (!rec) return;
     if (
-      !deskReceipt ||
-      !["image/png", "image/jpeg", "application/pdf"].includes(
-        deskReceipt.type || "",
-      )
+      !["image/png", "image/jpeg", "application/pdf"].includes(rec.type || "")
     )
       return;
-    const url = URL.createObjectURL(receiptBlob(deskReceipt));
-    setDeskPreviewUrl(url);
+    const url = URL.createObjectURL(receiptBlob(rec));
+    setReceiptPreviewUrl(url);
     return () => URL.revokeObjectURL(url);
-  }, [deskReceipt]);
-  async function loadLiveDesk(targetEvent: string, claimId: string) {
-    const data = (await request(
-      "/claims/" + claimId + "/review",
-      undefined,
-      targetEvent,
-    )) as ReviewDesk;
-    setDesk(data);
-    setDeskReceipt(undefined);
-    if (data.claim.receiptKey) {
-      setDeskReceipt(
-        (await request(
-          "/claims/" + claimId + "/receipt",
-          undefined,
-          targetEvent,
-        )) as Receipt,
-      );
+  }, [reviewPreview?.claim.id, reviewPreview?.claim.receipt?.key]);
+
+  const navigateSection = useCallback(
+    (next: SectionId, nextGroup?: string, nextEvent?: string) => {
+      if (nextGroup !== undefined) setGroupId(nextGroup);
+      if (nextEvent !== undefined) setEventId(nextEvent);
+      setSection(next);
+    },
+    [],
+  );
+
+  function enterWorkspace(persona: PersonaId, startMode?: "preloaded" | "scratch") {
+    if (startMode) {
+      const fresh = createInitialSandboxState(startMode);
+      setSandbox(fresh);
+      setGroupId(fresh.groups[0]?.id || "");
+      setEventId(fresh.events[0]?.id || "");
+      setReviewClaimId("");
     }
+    sessionStorage.setItem(SESSION_PERSONA_KEY, persona);
+    sessionStorage.setItem(QUICK_PERSONA_KEY, persona);
+    setQuickPersona(persona);
+    setActivePersona(persona);
+    setSelectedRoleInput(persona);
+    setAuthError("");
+    seenNotifSigRef.current = "";
+    const targetAcct = (
+      startMode ? createInitialSandboxState(startMode) : sandbox
+    ).accounts.find((a) => a.personaId === persona);
+    setSection(targetAcct?.role === "Main Treasurer" ? "oversight" : "groups");
+    setStatusMessage(
+      `Active persona: ${PERSONA_META[persona].label} (${targetAcct?.displayName || persona}).`,
+    );
   }
-  async function run(fn: () => Promise<void>) {
-    setBusy(true);
-    say("");
-    try {
-      await fn();
-    } catch (e) {
-      say((e as Error).message);
-    } finally {
-      setBusy(false);
+
+  function handleSignOut() {
+    if (activePersona) {
+      sessionStorage.setItem(QUICK_PERSONA_KEY, activePersona);
+      setQuickPersona(activePersona);
+      setSelectedRoleInput(activePersona);
     }
+    sessionStorage.removeItem(SESSION_PERSONA_KEY);
+    seenNotifSigRef.current = "";
+    setActivePersona(null);
+    setNotifOpen(false);
+    setReviewClaimId("");
+    setStatusMessage("");
   }
-  useEffect(() => {
-    let active = true;
-    if (token && event)
-      void run(async () => {
-        const { events } = await request("", undefined, "_directory");
-        if (!active) return;
-        setDirectory(events);
-        setPortfolio([]);
-        if (!events.some((x: { id: string }) => x.id === event)) {
-          set(undefined);
-          if (events.length) setEvent(events[0].id);
-          else say("No assigned events. Ask the treasurer for access.");
-          return;
-        }
-        const result = await request();
-        if (active) set(result);
-        if (result.role === "Treasurer") {
-          const plan = await request("/portfolio");
-          if (active) setPortfolio(plan.ranking);
-        }
-      });
-    return () => {
-      active = false;
-    };
-  }, [token, event]);
-  async function signin(e: FormEvent<HTMLFormElement>) {
+
+  function handleSigninSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
-    const enteredUser = String(f.get("username") || "").trim();
-    const enteredPass = String(f.get("password") || "");
-    if (!enteredUser) {
-      say("Enter a demo username (e.g. treasurer, member, reviewer-a).");
-      return;
-    }
-    if (enteredUser === "judge") {
-      if (enteredPass !== "CodeQuestDemo" && enteredPass !== "CodeQuest#2026") {
-        say("Use public password CodeQuest#2026 (or CodeQuestDemo for offline rehearsal).");
-        return;
-      }
-      say("");
-      approvePreview("");
-      openPreview(true);
-      return;
-    }
-    await run(async () => {
-      const quickRefresh =
-        sessionStorage.getItem("treasury-quick-refresh") || "";
-      if (!enteredPass && quickRefresh && quickUser === enteredUser) {
-        await refreshDemoToken(quickRefresh);
-        return;
-      }
-      const r = await fetch(
-        "https://cognito-idp.ap-southeast-2.amazonaws.com/",
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/x-amz-json-1.1",
-            "X-Amz-Target": "AWSCognitoIdentityProviderService.InitiateAuth",
-          },
-          body: JSON.stringify({
-            AuthFlow: "USER_PASSWORD_AUTH",
-            ClientId: client,
-            AuthParameters: {
-              USERNAME: enteredUser,
-              PASSWORD: enteredPass,
-            },
-          }),
-        },
+    const rawUser = String(f.get("username") || "")
+      .trim()
+      .toLowerCase();
+    const rawPass = String(f.get("password") || "");
+    const mapped: PersonaId | null =
+      rawUser === "treasurer" || rawUser === "main-treasurer"
+        ? "treasurer"
+        : rawUser === "sub-treasurer" || rawUser === "reviewer"
+          ? "sub-treasurer"
+          : rawUser === "member"
+            ? "member"
+            : null;
+    if (!mapped) {
+      setAuthError(
+        "Use one of: treasurer, sub-treasurer, or member.",
       );
-      const d = await r.json();
-      if (!d.AuthenticationResult)
-        throw Error(
-          d.__type?.includes("NotAuthorized")
-            ? "Invalid username or password. Use one of treasurer, member, reviewer-a, reviewer-b with public judge password CodeQuest#2026."
-            : d.message || "Unable to sign in. Please try again.",
-        );
-      const t = d.AuthenticationResult.AccessToken;
-      sessionStorage.setItem("treasury-token", t);
-      if (d.AuthenticationResult.RefreshToken) {
-        sessionStorage.setItem(
-          "treasury-refresh",
-          d.AuthenticationResult.RefreshToken,
+      return;
+    }
+    if (!rawPass && quickPersona === mapped) {
+      enterWorkspace(mapped);
+      return;
+    }
+    if (rawPass !== "CodeQuest#2026") {
+      setAuthError(
+        "Incorrect judge password. Enter CodeQuest#2026 (or leave blank to resume your previous signed-out persona).",
+      );
+      return;
+    }
+    enterWorkspace(mapped);
+  }
+
+  function switchPersona(persona: PersonaId) {
+    sessionStorage.setItem(SESSION_PERSONA_KEY, persona);
+    sessionStorage.setItem(QUICK_PERSONA_KEY, persona);
+    setActivePersona(persona);
+    setQuickPersona(persona);
+    setSelectedRoleInput(persona);
+    seenNotifSigRef.current = "";
+    setReviewClaimId("");
+    const targetAcct = sandbox.accounts.find((a) => a.personaId === persona);
+    if (section === "oversight" && targetAcct?.role !== "Main Treasurer") {
+      setSection("groups");
+    } else if (
+      section === "submit" &&
+      targetAcct?.role !== "Member"
+    ) {
+      setSection("ledger");
+    } else if (
+      section === "review" &&
+      (!activeGroup || !targetAcct || !canManageGroup(targetAcct, activeGroup))
+    ) {
+      setSection("groups");
+    }
+    setStatusMessage(
+      `Switched to ${targetAcct?.role || PERSONA_META[persona].label} (${targetAcct?.displayName || persona}).`,
+    );
+  }
+
+  function resetScenario(mode: "preloaded" | "scratch") {
+    const fresh = createInitialSandboxState(mode);
+    setSandbox(fresh);
+    setGroupId(fresh.groups[0]?.id || "");
+    setEventId(fresh.events[0]?.id || "");
+    setReviewClaimId("");
+    seenNotifSigRef.current = "";
+    setSection(isMainTreasurer ? "oversight" : "groups");
+    setStatusMessage(
+      mode === "scratch"
+        ? "Reset to clean from-scratch club (0 groups, 0 events, 0 claims)."
+        : "Loaded pre-seeded judge scenario (Technical Events & Cultural Events).",
+    );
+  }
+
+  async function copyDemoLink() {
+    const url = new URL(location.href);
+    if (groupId) url.searchParams.set("group", groupId);
+    if (eventId) url.searchParams.set("event", eventId);
+    await navigator.clipboard.writeText(url.toString());
+    setCopiedLink(true);
+    setTimeout(() => setCopiedLink(false), 2200);
+  }
+
+  // --- Sandbox Domain Mutations ---
+
+  function commitSandbox(updater: (prev: SandboxState) => SandboxState, feedback: string) {
+    setSandbox((prev) => updater(prev));
+    setStatusMessage(feedback);
+  }
+
+  function approveOrRejectRole(
+    sub: string,
+    role: SandboxRole,
+    noteReason: string,
+  ) {
+    if (!currentAccount || currentAccount.role !== "Main Treasurer") return;
+    commitSandbox((prev) => {
+      const target = prev.accounts.find((a) => a.sub === sub);
+      if (!target) return prev;
+      const nowIso = new Date().toISOString();
+      const notice: SandboxState["notices"][number] = {
+        id: `not-${crypto.randomUUID()}`,
+        targetSub: sub,
+        type: "ROLE_UPDATED",
+        title: `Role updated to ${role}`,
+        detail: `${noteReason || "Updated via Club Oversight"} · By ${currentAccount.email}`,
+        timestamp: nowIso,
+      };
+      const auditEntry: SandboxAudit = {
+        id: `aud-${crypto.randomUUID()}`,
+        scope: "club",
+        action: `Role set to ${role}`,
+        reason: noteReason || `Updated ${target.email} role`,
+        actor: currentAccount.email,
+        actorRole: currentAccount.role,
+        affected: target.email,
+        timestamp: nowIso,
+      };
+      return {
+        ...prev,
+        accounts: prev.accounts.map((a) =>
+          a.sub === sub
+            ? { ...a, role, roleRequest: undefined, roleReason: undefined }
+            : a,
+        ),
+        notices: [notice, ...prev.notices],
+        audit: [auditEntry, ...prev.audit],
+      };
+    }, `Updated ${role} role assignment.`);
+  }
+
+  function decideJoinRequest(
+    gId: string,
+    memberSub: string,
+    decision: "Approved" | "Rejected",
+    reasonText: string,
+  ) {
+    if (!currentAccount) return;
+    const grp = sandbox.groups.find((g) => g.id === gId);
+    if (!grp || !canManageGroup(currentAccount, grp)) return;
+    if (grp.archived) {
+      setStatusMessage("Archived group is read-only.");
+      return;
+    }
+    commitSandbox((prev) => {
+      const targetReq = prev.memberships.find(
+        (m) => m.groupId === gId && m.sub === memberSub,
+      );
+      if (!targetReq || targetReq.status !== "Pending") return prev;
+      const nowIso = new Date().toISOString();
+      const cleanReason =
+        reasonText.trim() ||
+        (decision === "Approved"
+          ? `Approved for ${grp.name}`
+          : `Declined for ${grp.name}`);
+      let nextMemberships = prev.memberships.map((m) =>
+        m.groupId === gId && m.sub === memberSub
+          ? {
+              ...m,
+              status: decision,
+              reason: cleanReason,
+              decidedBy: currentAccount.email,
+              timestamp: nowIso,
+            }
+          : m,
+      );
+      if (decision === "Approved" && targetReq.sourceGroupId) {
+        nextMemberships = nextMemberships.filter(
+          (m) => !(m.groupId === targetReq.sourceGroupId && m.sub === memberSub),
         );
       }
-      sessionStorage.setItem("treasury-user", enteredUser);
-      sessionStorage.setItem("treasury-quick-user", enteredUser);
-      sessionStorage.removeItem("treasury-quick-refresh");
-      setQuickUser(enteredUser);
-      login(t);
-    });
+      const notice: SandboxState["notices"][number] = {
+        id: `not-${crypto.randomUUID()}`,
+        targetSub: memberSub,
+        type: decision === "Approved" ? "JOIN_APPROVED" : "JOIN_REJECTED",
+        title:
+          decision === "Approved"
+            ? `Access approved: ${grp.name}`
+            : `Request declined: ${grp.name}`,
+        detail: cleanReason,
+        groupId: gId,
+        timestamp: nowIso,
+      };
+      const auditEntry: SandboxAudit = {
+        id: `aud-${crypto.randomUUID()}`,
+        scope: "group",
+        groupId: gId,
+        action:
+          decision === "Approved" ? "Membership approved" : "Membership rejected",
+        reason: cleanReason,
+        actor: currentAccount.email,
+        actorRole: currentAccount.role,
+        affected: targetReq.email,
+        timestamp: nowIso,
+      };
+      return {
+        ...prev,
+        memberships: nextMemberships,
+        notices: [notice, ...prev.notices],
+        audit: [auditEntry, ...prev.audit],
+      };
+    }, `Membership ${decision.toLowerCase()} for ${grp.name}.`);
   }
-  const pending = ledger?.claims.filter((c) => c.status === "Pending") || [];
-  const clarificationNeeded =
-    ledger?.claims.filter((c) => c.status === "Clarification requested") || [];
-  const topPriorityClaimId =
-    desk?.claim.id ||
-    ledger?.ranking?.[0]?.id ||
-    pending[0]?.id ||
-    ledger?.claims?.[0]?.id ||
-    "";
-  async function copyDemoLink(claimOverride?: string) {
-    if (typeof window === "undefined" || !event) return;
-    const url = new URL(location.origin + "/");
-    url.searchParams.set("event", event);
-    url.searchParams.set("section", "review");
-    const chosenClaim = claimOverride || topPriorityClaimId;
-    if (chosenClaim) url.searchParams.set("claim", chosenClaim);
-    const link = url.toString();
-    try {
-      await navigator.clipboard.writeText(link);
-      setCopiedLink(true);
-      say("Shareable Review Desk link copied: " + link);
-      setTimeout(() => setCopiedLink(false), 2500);
-    } catch {
-      say("Copy this Review Desk demo link: " + link);
+
+  function decideClaimAction(
+    targetClaimId: string,
+    op: "approve" | "clarify" | "reject" | "reply",
+    rawReason: string,
+    acknowledgeDuplicate = false,
+    replyReceipt?: SandboxReceipt,
+  ) {
+    if (!currentAccount) return;
+    const claim = sandbox.claims.find((c) => c.id === targetClaimId);
+    if (!claim) throw new Error("Claim not found.");
+    const grp = sandbox.groups.find((g) => g.id === claim.groupId);
+    const evt = sandbox.events.find((e) => e.id === claim.eventId);
+    if (!grp || !evt) throw new Error("Group or event missing.");
+    if (grp.archived) throw new Error("Archived group is read-only.");
+
+    const cleanReason = rawReason.trim();
+    if (!cleanReason) {
+      throw new Error("Enter a decision reason or explanation.");
     }
-  }
-  useEffect(() => {
-    if (!ledger) return;
-    if (ledger.role === "Member" && ["priorities", "review", "controls"].includes(section)) {
-      navigateSection("overview", true);
-    } else if (ledger.role === "Approver" && ["submit", "controls"].includes(section)) {
-      navigateSection("overview", true);
-    } else if (ledger.role === "Treasurer" && section === "submit") {
-      navigateSection("overview", true);
-    }
-  }, [ledger, section, navigateSection]);
-  useEffect(() => {
-    if (!token || !ledger || ledger.role === "Member" || section !== "review")
+
+    if (op === "reply") {
+      if (
+        claim.submitterSub !== currentAccount.sub ||
+        claim.status !== "Clarification requested"
+      ) {
+        throw new Error("Only the submitting member can reply to a clarification.");
+      }
+      const nowIso = new Date().toISOString();
+      commitSandbox((prev) => {
+        const nextClaims = prev.claims.map((c) =>
+          c.id === claim.id
+            ? {
+                ...c,
+                status: "Pending" as const,
+                reason: cleanReason,
+                receipt: replyReceipt || c.receipt,
+                updatedAt: nowIso,
+              }
+            : c,
+        );
+        const auditEntry: SandboxAudit = {
+          id: `aud-${crypto.randomUUID()}`,
+          scope: "event",
+          groupId: grp.id,
+          eventId: evt.id,
+          claimId: claim.id,
+          action: replyReceipt
+            ? "Clarification resubmitted with receipt"
+            : "Clarification answered",
+          reason: cleanReason,
+          actor: currentAccount.email,
+          actorRole: currentAccount.role,
+          timestamp: nowIso,
+        };
+        return {
+          ...prev,
+          claims: nextClaims,
+          audit: [auditEntry, ...prev.audit],
+        };
+      }, "Clarification reply submitted; claim is back in Pending review.");
       return;
-    const preferredClaim =
-      (targetClaimId &&
-        ledger.claims.some((c) => c.id === targetClaimId) &&
-        targetClaimId) ||
-      ledger.ranking?.[0]?.id ||
-      ledger.claims?.[0]?.id;
-    if (!preferredClaim) return;
-    const key = event + ":" + preferredClaim;
-    if (desk?.claim.id === preferredClaim || autoDeskRef.current === key) return;
-    autoDeskRef.current = key;
-    void run(() => loadLiveDesk(event, preferredClaim));
-  }, [token, ledger, section, targetClaimId, event, desk?.claim.id]);
-  const eventNotifications: ActionNotificationItem[] = (() => {
-    if (!ledger) return [];
+    }
+
+    if (!canManageGroup(currentAccount, grp)) {
+      throw new Error("Assigned treasurer permission required for this group.");
+    }
+    if (claim.status !== "Pending") {
+      throw new Error("Claim is no longer pending.");
+    }
+
+    const nowIso = new Date().toISOString();
+    if (op === "approve") {
+      const preview = buildReviewPreview(sandbox, currentAccount, claim.id);
+      if (!preview) throw new Error("Unable to load budget preview.");
+      if (preview.matches.length > 0 && !acknowledgeDuplicate) {
+        throw new Error(
+          "Exact file match detected. Open Review Desk to inspect and acknowledge the duplicate warning before approving.",
+        );
+      }
+      if (evt.remainingPaise < claim.amountPaise) {
+        throw new Error(
+          `Insufficient remaining budget (${money(evt.remainingPaise)} available) for this ${money(claim.amountPaise)} claim.`,
+        );
+      }
+      if (!preview.eligible) {
+        throw new Error(
+          preview.blockingClaim
+            ? `Review higher-ranked claim "${preview.blockingClaim.title}" first.`
+            : "Claim is not eligible for approval against remaining funds.",
+        );
+      }
+      commitSandbox((prev) => {
+        const currentEvt = prev.events.find((e) => e.id === evt.id);
+        const currentClaim = prev.claims.find((c) => c.id === claim.id);
+        if (
+          !currentEvt ||
+          !currentClaim ||
+          currentClaim.status !== "Pending" ||
+          currentEvt.remainingPaise < currentClaim.amountPaise
+        ) {
+          return prev;
+        }
+        const matchedIds = preview.matches.map((m) => m.claimId);
+        return {
+          ...prev,
+          events: prev.events.map((e) =>
+            e.id === evt.id
+              ? {
+                  ...e,
+                  remainingPaise: e.remainingPaise - claim.amountPaise,
+                  version: e.version + 1,
+                }
+              : e,
+          ),
+          claims: prev.claims.map((c) =>
+            c.id === claim.id
+              ? {
+                  ...c,
+                  status: "Approved" as const,
+                  reason: cleanReason,
+                  updatedAt: nowIso,
+                }
+              : c,
+          ),
+          audit: [
+            {
+              id: `aud-${crypto.randomUUID()}`,
+              scope: "event",
+              groupId: grp.id,
+              eventId: evt.id,
+              claimId: claim.id,
+              action: "Approved",
+              reason: cleanReason,
+              actor: currentAccount.email,
+              actorRole: currentAccount.role,
+              timestamp: nowIso,
+              acknowledgedDuplicate: matchedIds.length > 0,
+              matchedClaimIds: matchedIds.length ? matchedIds : undefined,
+            },
+            ...prev.audit,
+          ],
+        };
+      }, `Approved ${claim.title} (${money(claim.amountPaise)} deducted atomically).`);
+      return;
+    }
+
+    const nextStatus =
+      op === "reject" ? ("Rejected" as const) : ("Clarification requested" as const);
+    commitSandbox((prev) => ({
+      ...prev,
+      claims: prev.claims.map((c) =>
+        c.id === claim.id
+          ? { ...c, status: nextStatus, reason: cleanReason, updatedAt: nowIso }
+          : c,
+      ),
+      audit: [
+        {
+          id: `aud-${crypto.randomUUID()}`,
+          scope: "event",
+          groupId: grp.id,
+          eventId: evt.id,
+          claimId: claim.id,
+          action: nextStatus,
+          reason: cleanReason,
+          actor: currentAccount.email,
+          actorRole: currentAccount.role,
+          timestamp: nowIso,
+        },
+        ...prev.audit,
+      ],
+    }), `Claim updated: ${nextStatus}.`);
+  }
+
+  // --- Computed Aggregates & Club Oversight ---
+
+  const clubSummary = useMemo(() => {
+    return sandbox.groups.map((g) => {
+      const evts = sandbox.events.filter((e) => e.groupId === g.id);
+      const allocated = evts.reduce((s, e) => s + e.budgetPaise, 0);
+      const available = evts.reduce((s, e) => s + e.remainingPaise, 0);
+      const pending = sandbox.claims
+        .filter(
+          (c) =>
+            c.groupId === g.id &&
+            (c.status === "Pending" || c.status === "Clarification requested"),
+        )
+        .reduce((s, c) => s + c.amountPaise, 0);
+      const leadAcct = sandbox.accounts.find((a) => a.sub === g.leadSub);
+      return {
+        group: g,
+        events: evts,
+        allocated,
+        available,
+        approved: allocated - available,
+        pending,
+        shortfall: Math.max(0, pending - available),
+        leadLabel: leadAcct
+          ? `${leadAcct.displayName} (${leadAcct.role})`
+          : "Unassigned",
+      };
+    });
+  }, [sandbox.groups, sandbox.events, sandbox.claims, sandbox.accounts]);
+
+  const atRiskGroups = useMemo(
+    () =>
+      clubSummary
+        .filter((x) => !x.group.archived && x.shortfall > 0)
+        .sort((a, b) => b.shortfall - a.shortfall),
+    [clubSummary],
+  );
+
+  const pendingRoleApps = useMemo(
+    () => sandbox.accounts.filter((a) => Boolean(a.roleRequest)),
+    [sandbox.accounts],
+  );
+
+  const pendingJoinsForUser = useMemo(() => {
+    if (!currentAccount) return [];
+    return sandbox.memberships.filter((m) => {
+      if (m.status !== "Pending") return false;
+      const g = sandbox.groups.find((x) => x.id === m.groupId);
+      return Boolean(g && canManageGroup(currentAccount, g));
+    });
+  }, [currentAccount, sandbox.memberships, sandbox.groups]);
+
+  const unresolvedForUser = useMemo(() => {
+    if (!currentAccount) return [];
+    return sandbox.claims
+      .filter((c) => {
+        if (c.status !== "Pending" && c.status !== "Clarification requested")
+          return false;
+        const g = sandbox.groups.find((x) => x.id === c.groupId);
+        return Boolean(g && canManageGroup(currentAccount, g));
+      })
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }, [currentAccount, sandbox.claims, sandbox.groups]);
+
+  const memberClarifications = useMemo(() => {
+    if (!currentAccount) return [];
+    return sandbox.claims.filter(
+      (c) =>
+        c.submitterSub === currentAccount.sub &&
+        c.status === "Clarification requested",
+    );
+  }, [currentAccount, sandbox.claims]);
+
+  const personalNotices = useMemo(() => {
+    if (!currentAccount) return [];
+    return sandbox.notices.filter((n) => n.targetSub === currentAccount.sub);
+  }, [currentAccount, sandbox.notices]);
+
+  // --- Notifications Popup Items ---
+  const notifications: ActionNotificationItem[] = useMemo(() => {
+    if (!currentAccount) return [];
     const items: ActionNotificationItem[] = [];
-    const pendingTotalPaise = ledger.claims
-      .filter((c) => c.status === "Pending" || c.status === "Clarification requested")
-      .reduce((sum, c) => sum + c.amountPaise, 0);
-    if (
-      ledger.role !== "Member" &&
-      (pendingTotalPaise > ledger.budget.remainingPaise ||
-        (ledger.budget.budgetPaise > 0 &&
-          ledger.budget.remainingPaise / ledger.budget.budgetPaise <= 0.25))
-    ) {
+
+    if (isMainTreasurer && atRiskGroups[0]) {
+      const top = atRiskGroups[0];
+      const riskClaim = unresolvedForUser.find(
+        (c) => c.groupId === top.group.id,
+      );
       items.push({
-        id: "budget-alert-" + event + "-" + ledger.budget.version,
-        severity:
-          pendingTotalPaise > ledger.budget.remainingPaise ? "urgent" : "action",
-        badge:
-          pendingTotalPaise > ledger.budget.remainingPaise
-            ? "Budget limit warning"
-            : "Low budget warning",
-        title: `${ledger.budget.name}: ${money(pendingTotalPaise)} pending vs ${money(ledger.budget.remainingPaise)} remaining`,
-        detail:
-          pendingTotalPaise > ledger.budget.remainingPaise
-            ? `Pending claims exceed available remaining funds by ${money(pendingTotalPaise - ledger.budget.remainingPaise)}. Only claims within ${money(ledger.budget.remainingPaise)} can be approved.`
-            : "Less than 25% of event allocation remains available.",
+        id: `risk-${top.group.id}-${top.pending}-${top.available}`,
+        severity: "urgent",
+        badge: "Budget overspend risk",
+        title: `${top.group.name}: pending claims exceed available budget`,
+        detail: `${money(top.pending)} pending vs ${money(top.available)} available (${money(top.shortfall)} potential shortfall).`,
+        metaChips: [
+          `Shortfall ${money(top.shortfall)}`,
+          `${top.events.length} event(s)`,
+        ],
         actions: [
+          ...(riskClaim
+            ? [
+                {
+                  label: "Open Review Desk",
+                  onClick: () => {
+                    setNotifOpen(false);
+                    setReviewClaimId(riskClaim.id);
+                    navigateSection(
+                      "review",
+                      riskClaim.groupId,
+                      riskClaim.eventId,
+                    );
+                  },
+                },
+              ]
+            : []),
           {
-            label:
-              ledger.role === "Treasurer"
-                ? "Open Treasurer controls"
-                : "Open Funding order",
+            label: `Open ${top.group.name}`,
+            variant: riskClaim ? ("secondary" as const) : ("primary" as const),
             onClick: () => {
               setNotifOpen(false);
-              navigateSection(
-                ledger.role === "Treasurer" ? "controls" : "priorities",
-              );
+              navigateSection("group", top.group.id, top.events[0]?.id || "");
             },
           },
         ],
       });
     }
-    if (ledger.role !== "Member") {
-      const rankOrder = ledger.ranking.length
-        ? ledger.ranking.map((r) => ({
-            claim: ledger.claims.find((c) => c.id === r.id),
-            rank: r,
-          }))
-        : pending.map((c) => ({ claim: c, rank: undefined }));
-      for (const { claim, rank } of rankOrder) {
-        if (!claim || claim.status !== "Pending") continue;
+
+    if (isMainTreasurer) {
+      for (const acc of pendingRoleApps) {
         items.push({
-          id: "pending-" + claim.id + "-" + ledger.budget.version,
-          severity:
-            claim.amountPaise > ledger.budget.remainingPaise
-              ? "urgent"
-              : "action",
-          badge: rank
-            ? rank.fund
-              ? "Priority fundable claim"
-              : "Deferred / over remaining"
-            : "Pending claim",
-          title: `${claim.title} (${money(claim.amountPaise)})`,
-          detail:
-            (rank ? `${rank.reason} · Score ${rank.score} · ` : "") +
-            `${money(ledger.budget.remainingPaise)} available.`,
+          id: `role-${acc.sub}`,
+          severity: "action",
+          badge: "Sub-Treasurer application",
+          title: `${acc.displayName} (${acc.email}) requested Sub-Treasurer role`,
+          detail: `${acc.department} · ${acc.roleReason || "Requested group management access."}`,
+          metaChips: ["Role promotion"],
+          noteLabel: "Approval or decline note",
+          notePlaceholder: "Approved for Cultural Events lead (optional)",
           actions: [
             {
-              label: "Open Review Desk",
-              onClick: () => {
-                setNotifOpen(false);
-                void run(async () => {
-                  await loadLiveDesk(event, claim.id);
-                  navigateSection("review");
-                });
-              },
+              label: "Approve as Sub-Treasurer",
+              onClick: (noteVal) =>
+                approveOrRejectRole(
+                  acc.sub,
+                  "Sub-Treasurer",
+                  noteVal || "Approved via Notifications popup",
+                ),
             },
             {
-              label: "Open Claims page",
-              variant: "secondary",
-              onClick: () => {
-                setNotifOpen(false);
-                navigateSection("claims");
-              },
-            },
-          ],
-        });
-      }
-      for (const clar of clarificationNeeded) {
-        items.push({
-          id: "awaiting-clarify-" + clar.id,
-          severity: "info",
-          badge: "Awaiting member reply",
-          title: `${clar.title} (${money(clar.amountPaise)})`,
-          detail: clar.reason
-            ? `Waiting on member clarification: "${clar.reason}"`
-            : "Waiting on member clarification.",
-          actions: [
-            {
-              label: "Open Review Desk",
-              variant: "secondary",
-              onClick: () => {
-                setNotifOpen(false);
-                void run(async () => {
-                  await loadLiveDesk(event, clar.id);
-                  navigateSection("review");
-                });
-              },
-            },
-          ],
-        });
-      }
-    } else {
-      for (const clar of clarificationNeeded) {
-        items.push({
-          id: "member-clarify-" + clar.id + "-" + (clar.reason || ""),
-          severity: "urgent",
-          badge: "Clarification requested",
-          title: `Action needed: ${clar.title} (${money(clar.amountPaise)})`,
-          detail: clar.reason
-            ? `Reviewer note: "${clar.reason}". Open Claims to reply or attach a corrected receipt.`
-            : "Open Claims to reply or attach a corrected receipt.",
-          actions: [
-            {
-              label: "Reply to clarification",
-              onClick: () => {
-                setNotifOpen(false);
-                navigateSection("claims");
-              },
-            },
-          ],
-        });
-      }
-      for (const decided of ledger.claims.filter(
-        (c) => c.status === "Approved" || c.status === "Rejected",
-      )) {
-        items.push({
-          id: "member-decided-" + decided.id + "-" + decided.status,
-          severity: decided.status === "Approved" ? "success" : "urgent",
-          badge: `Claim ${decided.status}`,
-          title: `${decided.title} · ${money(decided.amountPaise)}`,
-          detail: decided.reason
-            ? `Reviewer note: "${decided.reason}"`
-            : `Claim marked ${decided.status}.`,
-          actions: [
-            {
-              label: "View in Claims",
-              variant: "secondary",
-              onClick: () => {
-                setNotifOpen(false);
-                navigateSection("claims");
-              },
+              label: "Decline",
+              variant: "danger",
+              onClick: (noteVal) =>
+                approveOrRejectRole(
+                  acc.sub,
+                  "Member",
+                  noteVal || "Kept as Member",
+                ),
             },
           ],
         });
       }
     }
+
+    for (const req of pendingJoinsForUser) {
+      const grp = sandbox.groups.find((g) => g.id === req.groupId);
+      if (!grp || grp.archived) continue;
+      items.push({
+        id: `join-${req.groupId}-${req.sub}`,
+        severity: "action",
+        badge: req.sourceGroupId ? "Transfer request" : "Group join request",
+        title: `${req.displayName} (${req.email}) requested ${req.sourceGroupId ? "transfer to" : "to join"} ${grp.name}`,
+        detail: `Submitted ${ageLabel(req.timestamp)}. Approve to unlock group events and expense claims.`,
+        timestamp: req.timestamp,
+        metaChips: [grp.name],
+        noteLabel: "Note for member",
+        notePlaceholder: "Welcome to the group (optional)",
+        actions: [
+          {
+            label: "Approve join",
+            onClick: (noteVal) =>
+              decideJoinRequest(grp.id, req.sub, "Approved", noteVal || ""),
+          },
+          {
+            label: "Reject",
+            variant: "danger",
+            onClick: (noteVal) =>
+              decideJoinRequest(grp.id, req.sub, "Rejected", noteVal || ""),
+          },
+          {
+            label: "Open group",
+            variant: "secondary",
+            onClick: () => {
+              setNotifOpen(false);
+              navigateSection("group", grp.id, "");
+            },
+          },
+        ],
+      });
+    }
+
+    for (const c of unresolvedForUser) {
+      const grp = sandbox.groups.find((g) => g.id === c.groupId);
+      const evt = sandbox.events.find((e) => e.id === c.eventId);
+      if (!grp || !evt) continue;
+      const preview = buildReviewPreview(sandbox, currentAccount, c.id);
+      const hasDup = (preview?.matches.length ?? 0) > 0;
+      items.push({
+        id: `claim-${c.id}-${c.status}-${evt.version}`,
+        severity: hasDup || (preview && c.amountPaise > evt.remainingPaise) ? "urgent" : "action",
+        badge:
+          c.status === "Clarification requested"
+            ? "Awaiting member reply"
+            : hasDup
+              ? "Pending · Duplicate match"
+              : "Pending claim review",
+        title: `${c.title} · ${grp.name}`,
+        detail: `${evt.name} · Requested ${money(c.amountPaise)} · ${money(evt.remainingPaise)} remaining.${hasDup ? " Exact SHA-256 file match flagged — inspect in Review Desk." : ""}`,
+        timestamp: c.createdAt,
+        metaChips: [money(c.amountPaise), ageLabel(c.createdAt)],
+        noteLabel: "Decision reason (required to clarify or reject)",
+        notePlaceholder:
+          c.status === "Pending"
+            ? "Verified invoice / specify clarification or rejection reason"
+            : undefined,
+        actions: [
+          ...(c.status === "Pending" &&
+          !grp.archived &&
+          Boolean(preview?.eligible) &&
+          !hasDup
+            ? [
+                {
+                  label: "Approve funding",
+                  onClick: (noteVal?: string) =>
+                    decideClaimAction(
+                      c.id,
+                      "approve",
+                      noteVal || "Approved via Notifications center",
+                      false,
+                    ),
+                },
+              ]
+            : []),
+          ...(c.status === "Pending" && !grp.archived
+            ? [
+                {
+                  label: "Request clarification",
+                  variant: "secondary" as const,
+                  requireNote: true,
+                  onClick: (noteVal?: string) =>
+                    decideClaimAction(c.id, "clarify", noteVal || ""),
+                },
+                {
+                  label: "Reject",
+                  variant: "danger" as const,
+                  requireNote: true,
+                  onClick: (noteVal?: string) =>
+                    decideClaimAction(c.id, "reject", noteVal || ""),
+                },
+              ]
+            : []),
+          {
+            label: "Open Review Desk",
+            variant:
+              c.status === "Pending" && preview?.eligible && !hasDup
+                ? ("secondary" as const)
+                : ("primary" as const),
+            onClick: () => {
+              setNotifOpen(false);
+              setReviewClaimId(c.id);
+              navigateSection("review", grp.id, evt.id);
+            },
+          },
+        ],
+      });
+    }
+
+    for (const mc of memberClarifications) {
+      const grp = sandbox.groups.find((g) => g.id === mc.groupId);
+      const evt = sandbox.events.find((e) => e.id === mc.eventId);
+      items.push({
+        id: `member-clarify-${mc.id}-${mc.updatedAt}`,
+        severity: "urgent",
+        badge: "Clarification requested",
+        title: `Action needed: ${mc.title}`,
+        detail: `${grp?.name || "Group"} · ${evt?.name || "Event"}${mc.reason ? ` — Reviewer note: "${mc.reason}"` : ""}`,
+        metaChips: [money(mc.amountPaise)],
+        noteLabel: "Your quick clarification reply",
+        notePlaceholder: "Explain invoice details or attach replacement inside Ledger",
+        actions: [
+          {
+            label: "Send reply",
+            requireNote: true,
+            onClick: (noteVal) =>
+              decideClaimAction(mc.id, "reply", noteVal || ""),
+          },
+          {
+            label: "Attach corrected receipt",
+            variant: "secondary",
+            onClick: () => {
+              setNotifOpen(false);
+              navigateSection("ledger", mc.groupId, mc.eventId);
+            },
+          },
+        ],
+      });
+    }
+
+    for (const n of personalNotices) {
+      items.push({
+        id: `notice-${n.id}`,
+        severity:
+          n.type === "JOIN_REJECTED" || n.type === "GROUP_DELETED" || n.type === "MEMBER_REMOVED"
+            ? "urgent"
+            : n.type === "JOIN_APPROVED" || n.type === "ROLE_UPDATED"
+              ? "success"
+              : "info",
+        badge: n.type.replaceAll("_", " "),
+        title: n.title,
+        detail: n.detail,
+        timestamp: n.timestamp,
+        actions: [
+          ...(n.groupId && sandbox.groups.some((g) => g.id === n.groupId)
+            ? [
+                {
+                  label: "Open group",
+                  onClick: () => {
+                    setNotifOpen(false);
+                    navigateSection("group", n.groupId!, "");
+                  },
+                },
+              ]
+            : []),
+          {
+            label: "Acknowledge & dismiss",
+            variant: "secondary" as const,
+            onClick: () =>
+              commitSandbox(
+                (prev) => ({
+                  ...prev,
+                  notices: prev.notices.filter((x) => x.id !== n.id),
+                }),
+                "Notice dismissed.",
+              ),
+          },
+        ],
+      });
+    }
+
     return items;
-  })();
-  const eventNotifSig = eventNotifications.map((i) => i.id).join("|");
+  }, [
+    currentAccount,
+    isMainTreasurer,
+    atRiskGroups,
+    unresolvedForUser,
+    pendingRoleApps,
+    pendingJoinsForUser,
+    memberClarifications,
+    personalNotices,
+    sandbox,
+    navigateSection,
+  ]);
+
+  const notifSig = notifications.map((n) => n.id).join("|");
   useEffect(() => {
-    if (!token || !ledger || !eventNotifSig) return;
-    if (section === "review") return;
-    if (seenNotifSigRef.current === eventNotifSig) return;
-    seenNotifSigRef.current = eventNotifSig;
+    if (!currentAccount || !notifSig || section === "review") return;
+    if (seenNotifSigRef.current === notifSig) return;
+    seenNotifSigRef.current = notifSig;
     setNotifOpen(true);
-  }, [token, ledger, eventNotifSig, section]);
-  async function mutate(
-    path: string,
-    fields: object,
-    refreshDeskClaimId?: string,
-  ) {
-    await run(async () => {
-      try {
-        const next = await request(path, {
-          ...fields,
-          version: ledger?.budget.version,
-        });
-        set(next);
-        if (next.role === "Treasurer")
-          setPortfolio((await request("/portfolio")).ranking);
-        if (refreshDeskClaimId) await loadLiveDesk(event, refreshDeskClaimId);
-        say("Ledger updated.");
-      } catch (err) {
-        if ((err as { status?: number }).status === 409) {
-          try {
-            const refreshed = await request();
-            set(refreshed);
-            if (refreshed.role === "Treasurer")
-              setPortfolio((await request("/portfolio")).ranking);
-            if (refreshDeskClaimId) await loadLiveDesk(event, refreshDeskClaimId);
-          } catch {}
-        }
-        throw err;
-      }
-    });
-  }
-  function ranking(list: Priority[]) {
-    return list.length ? (
-      <ol>
-        {list.map((r, i) => (
-          <li className="entry" key={r.id}>
-            <div>
-              <b>
-                {i + 1}. {r.title}
-              </b>
-              <p>
-                {r.eventName} · {r.reason} · Score {r.score}
-              </p>
-            </div>
-            <span>
-              {money(r.amountPaise)} · {r.fund ? "Fund" : "Defer"}
-            </span>
-          </li>
-        ))}
-      </ol>
-    ) : (
-      <p>No pending work.</p>
+  }, [currentAccount, notifSig, section]);
+
+  // Guided Judge Checklist tracking real milestones inside the sandbox
+  const judgeChecklist = useMemo(() => {
+    const hasGroup = sandbox.groups.length > 0;
+    const hasApprovedMember = sandbox.memberships.some(
+      (m) => m.status === "Approved",
     );
-  }
+    const hasEvent = sandbox.events.length > 0;
+    const hasDuplicateCheck = sandbox.claims.some(
+      (c) =>
+        c.receipt?.sha256 &&
+        sandbox.claims.some(
+          (other) =>
+            other.id !== c.id &&
+            other.groupId === c.groupId &&
+            other.receipt?.sha256 === c.receipt?.sha256,
+        ),
+    );
+    const hasApprovedClaim = sandbox.claims.some((c) => c.status === "Approved");
+    const hasClarificationOrBudgetHistory = sandbox.audit.some(
+      (a) =>
+        a.action === "Clarification answered" ||
+        a.action === "Clarification resubmitted with receipt" ||
+        a.action === "Role set to Sub-Treasurer" ||
+        a.action === "Membership approved",
+    );
+    return [
+      { label: "Create club group & assign lead", done: hasGroup },
+      { label: "Approve member join request", done: hasApprovedMember },
+      { label: "Allocate event budget", done: hasEvent },
+      { label: "Trigger SHA-256 exact-match warning", done: hasDuplicateCheck },
+      { label: "Approve claim atomically (paise)", done: hasApprovedClaim },
+      {
+        label: "Complete clarification or role promo",
+        done: hasClarificationOrBudgetHistory,
+      },
+    ];
+  }, [sandbox]);
+
+  // Visible Claims on Event Ledger
+  const visibleLedgerClaims = useMemo(() => {
+    if (!activeEvent || !currentAccount) return [];
+    if (canManageActiveGroup) return activeEventClaims;
+    return activeEventClaims.filter(
+      (c) => c.submitterSub === currentAccount.sub,
+    );
+  }, [activeEvent, activeEventClaims, currentAccount, canManageActiveGroup]);
+
   return (
     <>
-    <main className="live" ref={shellRef} aria-hidden={howOpen || notifOpen}>
-      <div className="treasury-atmosphere" aria-hidden="true"><span /><span /></div>
-      <header className="mast">
-        <div className="wordmark">
-          <i>
-            <Landmark size={23} />
-          </i>
-          Club Treasury
+      <main
+        className="live workspace"
+        ref={shellRef}
+        aria-hidden={howOpen || notifOpen}
+      >
+        <div className="treasury-atmosphere" aria-hidden="true">
+          <span />
+          <span />
         </div>
-        <span className="mast-links">
-          <button
-            type="button"
-            className="guide-trigger"
-            onClick={() => setHowOpen(true)}
-          >
-            How it works
-          </button>
-          {process.env.NEXT_PUBLIC_COMMUNITY_CLIENT_ID ? (
-            <a href="/community/">Community workspace</a>
-          ) : (
-            <>
-              CodeQuest <em>/</em> AWS GLITCH
-            </>
-          )}
-          <GitHubRepoLink compact />
-        </span>
-      </header>
-      {!event ? (
-        <p role="status">Opening workspace…</p>
-      ) : preview ? (
-        <section className="treasury-demo">
-          <small>PUBLIC JUDGE DEMO · LOCAL SIMULATION</small>
-          <h1>Reimbursement ledger</h1>
-          <p>
-            Try approving a fictional expense against a ₹3,000 budget. Changes
-            apply only to this rehearsal.
-          </p>
-          <div className="metrics">
-            <article>
-              <small>Event budget</small>
-              <strong>{money(300000)}</strong>
-            </article>
-            <article>
-              <small>Remaining</small>
-              <strong key={winner || "starting"} className="treasury-value">{money(winner ? 100000 : 300000)}</strong>
-              <div role="meter" aria-label="Budget remaining" aria-valuemin={0} aria-valuemax={3000} aria-valuenow={winner ? 1000 : 3000} className="treasury-meter">
-                <span className={winner ? "spent" : ""} />
-              </div>
-            </article>
+        <header className="mast">
+          <div className="wordmark">
+            <i>
+              <Landmark size={23} />
+            </i>
+            Club Treasury
           </div>
-          {["Mandatory safety permit", "Optional souvenir gifts"].map((title) => (
-            <article className={winner === title ? "entry is-approved" : "entry"} key={title}>
-              <div>
-                <b>{title}</b>
-                <p>
-                  {money(200000)} · <span className={winner === title ? "approved" : "pending"}>{winner === title ? "Approved" : "Pending"}</span>
-                </p>
+          <span className="mast-links">
+            <button
+              type="button"
+              className="guide-trigger"
+              onClick={() => setHowOpen(true)}
+            >
+              How it works
+            </button>
+            {process.env.NEXT_PUBLIC_COMMUNITY_CLIENT_ID ? (
+              <a href="/community/">Community workspace (Live AWS)</a>
+            ) : (
+              <>
+                CodeQuest <em>/</em> AWS GLITCH
+              </>
+            )}
+            <GitHubRepoLink compact />
+          </span>
+        </header>
+
+        {!currentAccount ? (
+          <div className="accessLayout">
+            <section className="cover">
+              <small>INTERACTIVE JUDGE SANDBOX · END-TO-END DEMO</small>
+              <h1>
+                Club Treasury <br />
+                Judge Workspace
+              </h1>
+              <p>
+                Practice every Community &amp; Event feature from scratch across
+                all 3 personas—Main Treasurer, Sub-Treasurer, and Member—with
+                zero setup.
+              </p>
+              <div className="cover-badges">
+                <span>3 Live Personas</span>
+                <span>WebCrypto SHA-256 Dedup</span>
+                <span>Atomic Paise Lock</span>
               </div>
-              <button
-                disabled={winner === title}
-                onClick={() => {
-                  if (!winner && title !== "Mandatory safety permit") {
-                    say("Fund the safety permit first.");
+              <div
+                className="treasury-scene"
+                aria-hidden="true"
+                onPointerMove={(e) => {
+                  if (
+                    e.pointerType !== "mouse" ||
+                    matchMedia("(prefers-reduced-motion: reduce)").matches
+                  )
                     return;
-                  }
-                  if (winner) {
-                    say("Insufficient funds. Claim remains pending.");
-                    return;
-                  }
-                  approvePreview(title);
-                  say("Approval recorded in this rehearsal.");
+                  const box = e.currentTarget.getBoundingClientRect();
+                  e.currentTarget.style.setProperty(
+                    "--pitch",
+                    `${(0.5 - (e.clientY - box.top) / box.height) * 18}deg`,
+                  );
+                  e.currentTarget.style.setProperty(
+                    "--yaw",
+                    `${((e.clientX - box.left) / box.width - 0.5) * 24}deg`,
+                  );
+                }}
+                onPointerLeave={(e) => {
+                  e.currentTarget.style.removeProperty("--pitch");
+                  e.currentTarget.style.removeProperty("--yaw");
                 }}
               >
-                Approve
-              </button>
-            </article>
-          ))}
-          <p role="status">{msg}</p>
-          <div className="tools">
-            <button
-              onClick={() => {
-                approvePreview("");
-                say("");
-              }}
-            >
-              Reset demo
-            </button>
-            <button
-              onClick={() => {
-                openPreview(false);
-                say("");
-              }}
-            >
-              Exit demo
-            </button>
-          </div>
-        </section>
-      ) : !token ? (
-        <div className="accessLayout">
-          <section className="cover">
-            <small>CLUB FINANCE</small>
-            <h1>
-              Reimbursement <br />
-              workspace
-            </h1>
-            <p>
-              Submit event expenses, review receipts and see what remains in the
-              budget.
-            </p>
-            <div className="cover-badges">
-              <span>SHA-256 Receipt Dedup</span>
-              <span>DynamoDB Atomic Lock</span>
-              <span>Zero Money Movement</span>
-            </div>
-            <div
-              className="treasury-scene"
-              aria-hidden="true"
-              onPointerMove={(e) => {
-                if (e.pointerType !== "mouse" || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-                const box = e.currentTarget.getBoundingClientRect();
-                e.currentTarget.style.setProperty("--pitch", `${(0.5 - (e.clientY - box.top) / box.height) * 18}deg`);
-                e.currentTarget.style.setProperty("--yaw", `${((e.clientX - box.left) / box.width - 0.5) * 24}deg`);
-              }}
-              onPointerLeave={(e) => {
-                e.currentTarget.style.removeProperty("--pitch");
-                e.currentTarget.style.removeProperty("--yaw");
-              }}
-            >
-              <div className="treasury-grid" />
-              <div className="treasury-orbit" />
-              <div className="treasury-hover">
-                <div className="treasury-sculpture">
-                  <div className="treasury-plate treasury-plate-back" />
-                  <div className="treasury-plate treasury-plate-middle" />
-                  <div className="treasury-plate treasury-plate-front">
-                    <div className="treasury-receipt-icon"><ReceiptText size={24} /></div>
-                    <strong>Expense review</strong>
-                    <div className="treasury-bars"><i /><i /><i /><i /><i /></div>
+                <div className="treasury-grid" />
+                <div className="treasury-orbit" />
+                <div className="treasury-hover">
+                  <div className="treasury-sculpture">
+                    <div className="treasury-plate treasury-plate-back" />
+                    <div className="treasury-plate treasury-plate-middle" />
+                    <div className="treasury-plate treasury-plate-front">
+                      <div className="treasury-receipt-icon">
+                        <ReceiptText size={24} />
+                      </div>
+                      <strong>3-Persona Sandbox</strong>
+                      <div className="treasury-bars">
+                        <i />
+                        <i />
+                        <i />
+                        <i />
+                        <i />
+                      </div>
+                    </div>
+                    <div className="treasury-stamp">
+                      <CheckCheck size={22} />
+                    </div>
                   </div>
-                  <div className="treasury-stamp"><CheckCheck size={22} /></div>
                 </div>
               </div>
-            </div>
-          </section>
-          <form className="accessForm" method="post" onSubmit={signin}>
-            <ShieldCheck size={27} aria-hidden="true" />
-            <h2>Sign in to Club Treasury</h2>
-            <p>
-              Select a demo role below and enter <code>CodeQuest#2026</code> to
-              open{" "}
-              <b>
-                {event === "replay-techfest-demo"
-                  ? "Campus TechFest — Fresh Replay"
-                  : event === "recording-16a9ac8a552c49869c70c3f58c54e012"
-                    ? "Campus TechFest — Judge Demo"
-                    : "your live AWS demo event"}
-              </b>{" "}
-              with all judge accounts pre-assigned.
-            </p>
-            <div className="role-pills">
-              {[
-                ["treasurer", "Treasurer"],
-                ["member", "Member"],
-                ["reviewer-a", "Reviewer A"],
-                ["reviewer-b", "Reviewer B"],
-              ].map(([id, label]) => (
-                <button
-                  key={id}
-                  type="button"
-                  className={usernameInput === id ? "is-active" : undefined}
-                  onClick={() => {
-                    setUsernameInput(id);
-                    say("");
-                  }}
-                >
-                  {label} ({id})
-                </button>
-              ))}
-            </div>
-            <p className="guide-hint">
-              {usernameInput === "treasurer"
-                ? "Treasurer: creates events, assigns member/reviewer access, adjusts budgets, opens the Review Desk for final approvals, and exports Closeout CSV."
-                : usernameInput === "member"
-                  ? "Member: submits claims with optional private S3 receipts, tracks status, and replies to clarification requests."
-                  : "Approver: opens the Review Desk, inspects receipts and exact-match warnings, and requests clarification or rejects claims (cannot finalize funding)."}
-            </p>
-            <label htmlFor="demo-username">
-              Username
-              <input
-                id="demo-username"
-                name="username"
-                value={usernameInput}
-                autoComplete="username"
-                required
-                onChange={(e) => {
-                  setUsernameInput(e.target.value);
-                  say("");
-                }}
-              />
-            </label>
-            <label htmlFor="demo-password">
-              Public judge password: <code>CodeQuest#2026</code>
-            </label>
-            <div className="passwordBox">
-              <input
-                id="demo-password"
-                name="password"
-                autoComplete="current-password"
-                type={showPassword ? "text" : "password"}
-                placeholder={
-                  quickUser && usernameInput.trim() === quickUser
-                    ? "Leave blank to quick-resume or enter CodeQuest#2026"
-                    : "Enter CodeQuest#2026"
-                }
-                required={!quickUser || usernameInput.trim() !== quickUser}
-                onChange={() => say("")}
-                aria-describedby={msg ? "signin-message" : undefined}
-              />
-              <button
-                type="button"
-                aria-label={showPassword ? "Hide password" : "Show password"}
-                onClick={() => show(!showPassword)}
-              >
-                {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
-              </button>
-            </div>
-            {msg && (
-              <p id="signin-message" role="alert">
-                {msg}
+            </section>
+
+            <form
+              className="accessForm"
+              method="post"
+              onSubmit={handleSigninSubmit}
+            >
+              <ShieldCheck size={27} aria-hidden="true" />
+              <h2>Open Interactive Club Demo</h2>
+              <p>
+                Choose a persona and enter public judge password{" "}
+                <code>CodeQuest#2026</code>—or start immediately with the
+                pre-loaded or from-scratch scenario. Once inside, you can switch
+                between all 3 roles in one click.
               </p>
-            )}
-            {quickUser && (
-              <button
-                type="button"
-                className="enter"
-                disabled={busy}
-                onClick={() => {
-                  const quickRt =
-                    sessionStorage.getItem("treasury-quick-refresh") || "";
-                  if (!quickRt) {
-                    setUsernameInput(quickUser);
-                    say("Saved browser-tab quick session cleared; enter CodeQuest#2026 to sign in.");
-                    return;
+
+              <div className="role-pills">
+                {(["treasurer", "sub-treasurer", "member"] as PersonaId[]).map(
+                  (id) => (
+                    <button
+                      key={id}
+                      type="button"
+                      className={
+                        selectedRoleInput === id ? "is-active" : undefined
+                      }
+                      onClick={() => {
+                        setSelectedRoleInput(id);
+                        setAuthError("");
+                      }}
+                    >
+                      {PERSONA_META[id].label}
+                    </button>
+                  ),
+                )}
+              </div>
+
+              <p className="guide-hint">
+                <b>{PERSONA_META[selectedRoleInput].label}:</b>{" "}
+                {PERSONA_META[selectedRoleInput].summary}
+              </p>
+
+              <label htmlFor="demo-username">
+                Demo persona username
+                <input
+                  id="demo-username"
+                  name="username"
+                  value={selectedRoleInput}
+                  autoComplete="username"
+                  required
+                  onChange={(e) => {
+                    const v = e.target.value.trim().toLowerCase();
+                    if (
+                      v === "treasurer" ||
+                      v === "sub-treasurer" ||
+                      v === "member"
+                    ) {
+                      setSelectedRoleInput(v);
+                    }
+                    setAuthError("");
+                  }}
+                />
+              </label>
+
+              <label htmlFor="demo-password">
+                Public judge password: <code>CodeQuest#2026</code>
+              </label>
+              <div className="passwordBox">
+                <input
+                  id="demo-password"
+                  name="password"
+                  autoComplete="current-password"
+                  type={showPassword ? "text" : "password"}
+                  placeholder={
+                    quickPersona === selectedRoleInput
+                      ? "Leave blank to resume automatically or enter CodeQuest#2026"
+                      : "Enter CodeQuest#2026"
                   }
-                  void run(async () => {
-                    await refreshDemoToken(quickRt);
-                  });
-                }}
+                  required={quickPersona !== selectedRoleInput}
+                  onChange={() => setAuthError("")}
+                />
+                <button
+                  type="button"
+                  aria-label={showPassword ? "Hide password" : "Show password"}
+                  onClick={() => setShowPassword(!showPassword)}
+                >
+                  {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                </button>
+              </div>
+
+              {authError && (
+                <p id="signin-message" role="alert">
+                  {authError}
+                </p>
+              )}
+
+              {quickPersona && (
+                <button
+                  type="button"
+                  className="enter"
+                  onClick={() => enterWorkspace(quickPersona)}
+                >
+                  Sign in automatically as {PERSONA_META[quickPersona].label}
+                  <ArrowRight size={18} />
+                </button>
+              )}
+
+              <button
+                type="submit"
+                className={quickPersona ? "secondary-btn" : "enter"}
               >
-                {busy
-                  ? "Signing in…"
-                  : `Sign in automatically as ${quickUser}`}
+                Open {PERSONA_META[selectedRoleInput].label} demo
                 <ArrowRight size={18} />
               </button>
-            )}
-            <button
-              className={quickUser ? "secondary-btn" : "enter"}
-              disabled={busy}
-            >
-              {busy ? "Signing in…" : "Open live workspace"}
-              <ArrowRight size={18} />
-            </button>
-            <button
-              type="button"
-              className="secondary-btn"
-              onClick={() => {
-                say("");
-                approvePreview("");
-                openPreview(true);
-              }}
-            >
-              Or open offline practice simulation (no sign-in)
-            </button>
-            <details>
-              <summary>Public judge credentials &amp; roles</summary>
-              <p>
-                Single public judge password for all AWS Cognito demo accounts:{" "}
-                <b>CodeQuest#2026</b>. Roles: <b>treasurer</b> (events, budget,
-                Review Desk approvals, closeout CSV), <b>member</b> (submit
-                claims &amp; receipts), <b>reviewer-a</b> / <b>reviewer-b</b>{" "}
-                (review &amp; request clarification).
-              </p>
-            </details>
-          </form>
-        </div>
-      ) : (
-        <>
-          <section className="ledgerTitle">
-            <small>EVENT WORKSPACE</small>
-            <h1>Reimbursement ledger</h1>
-            <p className="guide-hint">
-              Signed in via Amazon Cognito as{" "}
-              <b>{groups.join(" / ") || "User"}</b>.{" "}
-              {ledger?.role === "Treasurer"
-                ? "You can manage event access, adjust budgets, open the Review Desk to finalize approvals, and download the approved Closeout CSV."
-                : ledger?.role === "Approver"
-                  ? "You can open the Review Desk to inspect receipts, exact-match warnings, and request clarification or reject claims. Only Treasurer can finalize funding."
-                  : "You can submit claims with private receipts and respond to clarification requests. Your claims stay private from other unassigned members."}{" "}
-              <button
-                type="button"
-                className="guide-trigger"
-                onClick={() => setHowOpen(true)}
-              >
-                Open How it works guide
-              </button>
-            </p>
-          </section>
-          <div className="tools">
-            <b>{groups.join(" / ")}</b>
-            <label>
-              Assigned event
-              <select
-                value={event}
-                disabled={busy}
-                onChange={(e) => {
-                  set(undefined);
-                  setDesk(undefined);
-                  setDeskReceipt(undefined);
-                  setEvent(e.target.value);
-                }}
-              >
-                {directory.map((x) => (
-                  <option key={x.id} value={x.id}>
-                    {x.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <button
-              type="button"
-              className={
-                "notif-trigger " +
-                (eventNotifications.length > 0 ? "has-updates" : "")
-              }
-              disabled={busy || !ledger}
-              onClick={() => setNotifOpen(true)}
-            >
-              <Bell size={16} aria-hidden="true" />
-              Notifications &amp; actions
-              <span className="notif-count">{eventNotifications.length}</span>
-            </button>
-            <button
-              type="button"
-              disabled={busy || !event}
-              onClick={() => void copyDemoLink()}
-            >
-              {copiedLink ? <Check size={16} /> : <Copy size={16} />}
-              {copiedLink ? "Demo link copied!" : "Copy demo link"}
-            </button>
-            <button
-              disabled={busy}
-              onClick={() =>
-                run(async () => {
-                  const { events } = await request("", undefined, "_directory");
-                  setDirectory(events);
-                  set(undefined);
-                  setPortfolio([]);
-                  if (!events.some((x: { id: string }) => x.id === event)) {
-                    if (events.length) setEvent(events[0].id);
-                    else say("No assigned events.");
-                    return;
-                  }
-                  const next = await request();
-                  set(next);
-                  if (next.role === "Treasurer")
-                    setPortfolio((await request("/portfolio")).ranking);
-                  if (desk) await loadLiveDesk(event, desk.claim.id);
-                })
-              }
-            >
-              Refresh ledger
-            </button>
-            <button
-              disabled={busy}
-              onClick={() => {
-                const rt = sessionStorage.getItem("treasury-refresh") || "";
-                const signedOutUser =
-                  activeUsername ||
-                  sessionStorage.getItem("treasury-user") ||
-                  usernameInput ||
-                  "treasurer";
-                if (rt) sessionStorage.setItem("treasury-quick-refresh", rt);
-                if (signedOutUser) {
-                  sessionStorage.setItem("treasury-quick-user", signedOutUser);
-                  setQuickUser(signedOutUser);
-                  setUsernameInput(signedOutUser);
-                }
-                sessionStorage.removeItem("treasury-token");
-                sessionStorage.removeItem("treasury-refresh");
-                sessionStorage.removeItem("treasury-user");
-                seenNotifSigRef.current = "";
-                login("");
-                set(undefined);
-                setDesk(undefined);
-                setDeskReceipt(undefined);
-                navigateSection("overview", true);
-              }}
-            >
-              Sign out
-            </button>
-          </div>
-          {(busy || msg) && (
-            <p role="status" className="status-banner">
-              {busy ? "Loading ledger…" : msg}
-            </p>
-          )}
-          {ledger && (
-            <>
-              <nav className="page-nav" aria-label="Workspace pages">
+
+              <div className="tools" style={{ marginTop: 4 }}>
                 <button
                   type="button"
-                  className={section === "overview" ? "is-active" : undefined}
-                  onClick={() => navigateSection("overview")}
+                  className="ghost-btn"
+                  onClick={() => enterWorkspace(selectedRoleInput, "scratch")}
                 >
-                  Overview
+                  Start fresh from scratch (0 groups)
                 </button>
-                {ledger.role === "Member" && (
+                <button
+                  type="button"
+                  className="ghost-btn"
+                  onClick={() => enterWorkspace(selectedRoleInput, "preloaded")}
+                >
+                  Load pre-seeded scenario
+                </button>
+              </div>
+            </form>
+          </div>
+        ) : (
+          <>
+            {/* 1-Click Live Persona Switcher & Demo Mode Controls */}
+            <div className="demo-ribbon" aria-label="Judge demo switcher">
+              <div className="persona-tabs">
+                <small style={{ marginRight: 6 }}>
+                  <Sparkles
+                    size={13}
+                    style={{ display: "inline", verticalAlign: -2, marginRight: 4 }}
+                  />
+                  SWITCH PERSONA:
+                </small>
+                {(["treasurer", "sub-treasurer", "member"] as PersonaId[]).map(
+                  (pid) => {
+                    const acct = sandbox.accounts.find(
+                      (a) => a.personaId === pid,
+                    );
+                    return (
+                      <button
+                        key={pid}
+                        type="button"
+                        className={activePersona === pid ? "is-active" : undefined}
+                        onClick={() => switchPersona(pid)}
+                      >
+                        {acct?.role || PERSONA_META[pid].label} ·{" "}
+                        {acct?.displayName || pid}
+                      </button>
+                    );
+                  },
+                )}
+              </div>
+              <div className="workspace-action-group">
+                <button
+                  type="button"
+                  className="ghost-btn"
+                  onClick={() => resetScenario("scratch")}
+                >
+                  <RotateCcw size={14} /> Start from scratch
+                </button>
+                <button
+                  type="button"
+                  className="ghost-btn"
+                  onClick={() => resetScenario("preloaded")}
+                >
+                  Load sample scenario
+                </button>
+              </div>
+            </div>
+
+            {/* Structured Workspace Command Bar */}
+            <section className="workspace-bar">
+              <div className="workspace-bar-left">
+                <div className="workspace-role-row">
+                  <span className="role-chip">{currentAccount.role}</span>
+                  <small>
+                    {currentAccount.displayName} ·{" "}
+                    {sandbox.mode === "scratch"
+                      ? "FROM-SCRATCH SANDBOX"
+                      : "JUDGE SCENARIO"}
+                  </small>
+                </div>
+                <h1>
+                  {activeGroup ? activeGroup.name : "Club Treasury Demo"}
+                </h1>
+                <p className="workspace-bar-sub">
+                  {PERSONA_META[activePersona!].summary}
+                </p>
+              </div>
+
+              <div className="workspace-bar-right">
+                {sandbox.groups.some((g) =>
+                  canViewGroup(sandbox, currentAccount, g),
+                ) && (
+                  <label className="workspace-switcher">
+                    Active group
+                    <select
+                      value={groupId}
+                      onChange={(e) => {
+                        const nextG = e.target.value;
+                        const firstEvt = sandbox.events.find(
+                          (ev) => ev.groupId === nextG,
+                        );
+                        setGroupId(nextG);
+                        setEventId(firstEvt?.id || "");
+                        setReviewClaimId("");
+                        if (nextG) navigateSection("group", nextG, firstEvt?.id || "");
+                      }}
+                    >
+                      <option value="">Select group…</option>
+                      {sandbox.groups
+                        .filter((g) => canViewGroup(sandbox, currentAccount, g))
+                        .map((g) => (
+                          <option key={g.id} value={g.id}>
+                            {g.name}
+                            {g.archived ? " (Archived)" : ""}
+                          </option>
+                        ))}
+                    </select>
+                  </label>
+                )}
+
+                <div className="workspace-action-group">
+                  <button
+                    type="button"
+                    className={
+                      "notif-trigger " +
+                      (notifications.length > 0 ? "has-updates" : "")
+                    }
+                    onClick={() => setNotifOpen(true)}
+                  >
+                    <Bell size={15} />
+                    Notifications &amp; actions
+                    <span className="notif-count">{notifications.length}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="ghost-btn"
+                    onClick={() => void copyDemoLink()}
+                  >
+                    {copiedLink ? <Check size={15} /> : <Copy size={15} />}
+                    {copiedLink ? "Copied!" : "Copy link"}
+                  </button>
+                  <button
+                    type="button"
+                    className="ghost-btn"
+                    onClick={handleSignOut}
+                  >
+                    Sign out
+                  </button>
+                </div>
+              </div>
+            </section>
+
+            {statusMessage && (
+              <p role="status" className="status-banner">
+                {statusMessage}
+              </p>
+            )}
+
+            {/* Guided Walkthrough Progress */}
+            <details>
+              <summary>
+                Judge Walkthrough Checklist (
+                {judgeChecklist.filter((s) => s.done).length}/
+                {judgeChecklist.length} completed)
+              </summary>
+              <div className="judge-checklist">
+                {judgeChecklist.map((step, i) => (
+                  <div
+                    key={step.label}
+                    className={`judge-step ${step.done ? "is-done" : ""}`}
+                  >
+                    <span className="judge-step-dot">
+                      {step.done ? "✓" : i + 1}
+                    </span>
+                    <span>{step.label}</span>
+                  </div>
+                ))}
+              </div>
+            </details>
+
+            {/* Primary Navigation Bar */}
+            <nav className="page-nav" aria-label="Workspace sections">
+              {isMainTreasurer && (
+                <button
+                  type="button"
+                  className={section === "oversight" ? "is-active" : undefined}
+                  onClick={() => navigateSection("oversight")}
+                >
+                  Club oversight
+                </button>
+              )}
+              <button
+                type="button"
+                className={section === "groups" ? "is-active" : undefined}
+                onClick={() => navigateSection("groups")}
+              >
+                Club groups ({sandbox.groups.length})
+              </button>
+              <button
+                type="button"
+                className={section === "profile" ? "is-active" : undefined}
+                onClick={() => navigateSection("profile")}
+              >
+                My profile{currentAccount.roleRequest ? " · Pending role" : ""}
+              </button>
+              {activeGroup && canViewActiveGroup && (
+                <button
+                  type="button"
+                  className={section === "group" ? "is-active" : undefined}
+                  onClick={() => navigateSection("group")}
+                >
+                  {activeGroup.name} · Events ({activeGroupEvents.length})
+                </button>
+              )}
+              {activeGroup && canViewActiveGroup && activeEvent && (
+                <button
+                  type="button"
+                  className={section === "ledger" ? "is-active" : undefined}
+                  onClick={() => navigateSection("ledger")}
+                >
+                  {activeEvent.name} · Ledger
+                </button>
+              )}
+              {activeGroup &&
+                canViewActiveGroup &&
+                activeEvent &&
+                !activeGroup.archived &&
+                currentAccount.role === "Member" && (
                   <button
                     type="button"
                     className={section === "submit" ? "is-active" : undefined}
@@ -1189,1068 +1574,2318 @@ export default function LiveLedger() {
                     Submit claim
                   </button>
                 )}
+              {activeGroup && canManageActiveGroup && activeEvent && (
                 <button
                   type="button"
-                  className={section === "claims" ? "is-active" : undefined}
-                  onClick={() => navigateSection("claims")}
+                  className={section === "review" ? "is-active" : undefined}
+                  onClick={() => navigateSection("review")}
                 >
-                  Claims ({ledger.claims.length})
+                  Review Desk
+                  {reviewPreview ? ` · ${reviewPreview.claim.title}` : ""}
                 </button>
-                {ledger.role !== "Member" && (
-                  <button
-                    type="button"
-                    className={section === "priorities" ? "is-active" : undefined}
-                    onClick={() => navigateSection("priorities")}
-                  >
-                    Funding order
-                  </button>
-                )}
-                {ledger.role !== "Member" && (
-                  <button
-                    type="button"
-                    className={section === "review" ? "is-active" : undefined}
-                    onClick={() => navigateSection("review")}
-                  >
-                    Review desk{desk ? " · " + desk.claim.title : ""}
-                  </button>
-                )}
-                {ledger.role === "Treasurer" && (
-                  <button
-                    type="button"
-                    className={section === "controls" ? "is-active" : undefined}
-                    onClick={() => navigateSection("controls")}
-                  >
-                    Treasurer controls
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className={section === "history" ? "is-active" : undefined}
-                  onClick={() => navigateSection("history")}
-                >
-                  Decision history ({ledger.audit.length})
-                </button>
-              </nav>
+              )}
+              <button
+                type="button"
+                className={section === "history" ? "is-active" : undefined}
+                onClick={() => navigateSection("history")}
+              >
+                Decision history ({sandbox.audit.length})
+              </button>
+            </nav>
 
-              {section === "overview" && (
-                <section className="section-page" key="overview">
-                  <div className="section-page-head">
-                    <h2>{ledger.budget.name} · Budget overview</h2>
-                    <button
-                      type="button"
-                      disabled={busy || !event}
-                      onClick={() => void copyDemoLink()}
-                    >
-                      {copiedLink ? <Check size={16} /> : <Copy size={16} />}
-                      {copiedLink ? "Demo link copied!" : "Copy demo link"}
-                    </button>
-                  </div>
-                  <div className="next-action-card">
+            {/* SECTION 1: MAIN TREASURER CLUB OVERSIGHT */}
+            {isMainTreasurer && section === "oversight" && (
+              <section className="section-page" key="oversight">
+                <div className="section-page-head">
+                  <h2>Club-wide Treasurer Oversight</h2>
+                  <button
+                    type="button"
+                    className="ghost-btn"
+                    onClick={() => navigateSection("groups")}
+                  >
+                    Browse all groups
+                  </button>
+                </div>
+
+                {atRiskGroups[0] ? (
+                  <div className="next-action-card is-risk">
                     <div>
-                      <small>NEXT ACTION FOR {ledger.role.toUpperCase()}</small>
-                      {ledger.role === "Member" ? (
-                        clarificationNeeded.length > 0 ? (
-                          <>
-                            <h3>Reply to clarification</h3>
-                            <p>
-                              <b>{clarificationNeeded[0].title}</b> needs your
-                              response
-                              {clarificationNeeded[0].reason
-                                ? `: "${clarificationNeeded[0].reason}"`
-                                : "."}
-                            </p>
-                          </>
-                        ) : (
-                          <>
-                            <h3>Submit expense</h3>
-                            <p>
-                              {money(ledger.budget.remainingPaise)} remaining in{" "}
-                              {ledger.budget.name}. Upload a PDF, PNG, JPG, or
-                              TXT receipt up to 1 MB.
-                            </p>
-                          </>
-                        )
-                      ) : topPriorityClaimId && pending.length > 0 ? (
-                        <>
-                          <h3>Review next claim</h3>
-                          <p>
-                            <b>
-                              {ledger.ranking[0]?.title || pending[0]?.title}
-                            </b>{" "}
-                            (
-                            {money(
-                              ledger.ranking[0]?.amountPaise ||
-                                pending[0]?.amountPaise ||
-                                0,
-                            )}
-                            ) is waiting against{" "}
-                            {money(ledger.budget.remainingPaise)} available.
-                          </p>
-                        </>
-                      ) : (
-                        <>
-                          <h3>All claims reviewed</h3>
-                          <p>
-                            No pending claims remain in {ledger.budget.name}.
-                            {ledger.role === "Treasurer"
-                              ? " Export Closeout CSV or switch to the fresh replay event."
-                              : " Inspect decision history or switch events."}
-                          </p>
-                        </>
-                      )}
+                      <small>NEXT ACTION · OVERSPEND RISK FORECAST</small>
+                      <h3>
+                        {atRiskGroups[0].group.name}: pending claims exceed
+                        available budget
+                      </h3>
+                      <p>
+                        {money(atRiskGroups[0].pending)} pending against{" "}
+                        {money(atRiskGroups[0].available)} available (
+                        {money(atRiskGroups[0].shortfall)} potential shortfall).
+                      </p>
                     </div>
                     <div className="tools">
-                      {ledger.role === "Member" ? (
-                        clarificationNeeded.length > 0 ? (
+                      {(() => {
+                        const c = unresolvedForUser.find(
+                          (u) => u.groupId === atRiskGroups[0].group.id,
+                        );
+                        return c ? (
                           <button
                             type="button"
-                            disabled={busy}
-                            onClick={() => navigateSection("claims")}
+                            onClick={() => {
+                              setReviewClaimId(c.id);
+                              navigateSection("review", c.groupId, c.eventId);
+                            }}
                           >
-                            Reply to clarification
+                            Review at-risk claim
                           </button>
                         ) : (
                           <button
                             type="button"
-                            disabled={busy}
-                            onClick={() => navigateSection("submit")}
-                          >
-                            Submit expense
-                          </button>
-                        )
-                      ) : topPriorityClaimId && pending.length > 0 ? (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() =>
-                            run(async () => {
-                              await loadLiveDesk(event, topPriorityClaimId);
-                              navigateSection("review");
-                            })
-                          }
-                        >
-                          Open Review Desk
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => navigateSection("claims")}
-                        >
-                          View claims
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  <div className="metrics">
-                    <article>
-                      <small>Budget</small>
-                      <strong><AnimatedMoney paise={ledger.budget.budgetPaise} /></strong>
-                    </article>
-                    <article>
-                      <small>Remaining</small>
-                      <strong><AnimatedMoney paise={ledger.budget.remainingPaise} /></strong>
-                    </article>
-                    <article>
-                      <small>Pending claims</small>
-                      <strong>{pending.length}</strong>
-                    </article>
-                  </div>
-                  <BudgetProgressBar
-                    allocatedPaise={ledger.budget.budgetPaise}
-                    approvedPaise={
-                      ledger.budget.budgetPaise - ledger.budget.remainingPaise
-                    }
-                    pendingPaise={ledger.claims
-                      .filter(
-                        (c) =>
-                          c.status === "Pending" ||
-                          c.status === "Clarification requested",
-                      )
-                      .reduce((sum, c) => sum + c.amountPaise, 0)}
-                    label={`${ledger.budget.name} budget utilization`}
-                  />
-                  <div className="overview-cards">
-                    <article>
-                      <h3>Claims ledger</h3>
-                      <p>
-                        View all {ledger.claims.length} claim(s) for this event,
-                        download receipts, or reply to clarifications.
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => navigateSection("claims")}
-                      >
-                        Open Claims page
-                      </button>
-                    </article>
-                    {ledger.role === "Member" ? (
-                      <article>
-                        <h3>Submit expense claim</h3>
-                        <p>
-                          Upload a fictional receipt (up to 1 MiB) and submit a
-                          new reimbursement claim.
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() => navigateSection("submit")}
-                        >
-                          Open Submit claim page
-                        </button>
-                      </article>
-                    ) : (
-                      <>
-                        <article>
-                          <h3>Funding priority &amp; Review Desk</h3>
-                          <p>
-                            Inspect Naive Bayes priority rankings, exact-match
-                            SHA-256 warnings, and per-claim budget projections.
-                          </p>
-                          <button
-                            type="button"
-                            onClick={() => navigateSection("priorities")}
-                          >
-                            Open Funding order page
-                          </button>
-                        </article>
-                        {ledger.role === "Treasurer" && (
-                          <article>
-                            <h3>Treasurer controls &amp; CSV</h3>
-                            <p>
-                              Create events, assign member/approver accounts,
-                              adjust budgets, and export Closeout CSV.
-                            </p>
-                            <button
-                              type="button"
-                              onClick={() => navigateSection("controls")}
-                            >
-                              Open Treasurer controls page
-                            </button>
-                          </article>
-                        )}
-                      </>
-                    )}
-                    <article>
-                      <h3>Decision history</h3>
-                      <p>
-                        Inspect all {ledger.audit.length} immutable{" "}
-                        <code>AUDIT#</code> records for this event.
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => navigateSection("history")}
-                      >
-                        Open Decision history page
-                      </button>
-                    </article>
-                  </div>
-                </section>
-              )}
-
-              {section === "controls" && ledger.role === "Treasurer" && (
-                <section className="section-page" key={event}>
-                  <h2>Treasurer controls</h2>
-                  <p className="guide-hint">
-                    Every budget update, access change, and approval increments
-                    the event&apos;s optimistic lock version in DynamoDB. Cuts
-                    below already-approved spending are rejected.
-                  </p>
-                  <details>
-                    <summary>Create an event</summary>
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        const f = new FormData(e.currentTarget);
-                        void run(async () => {
-                          const id = crypto.randomUUID();
-                          await request(
-                            "/create",
-                            {
-                              name: f.get("name"),
-                              amountPaise: Math.round(
-                                Number(f.get("amount")) * 100,
-                              ),
-                            },
-                            id,
-                          );
-                          set(undefined);
-                          setDesk(undefined);
-                          const url = new URL(location.href);
-                          url.searchParams.set("event", id);
-                          url.searchParams.delete("section");
-                          history.pushState(null, "", url.toString());
-                          setEvent(id);
-                          setSection("overview");
-                        });
-                      }}
-                    >
-                      <label>
-                        Event name
-                        <input name="name" required maxLength={100} />
-                      </label>
-                      <label>
-                        Budget (₹)
-                        <input
-                          name="amount"
-                          type="number"
-                          min="0"
-                          step=".01"
-                          required
-                        />
-                      </label>
-                      <button disabled={busy}>Create event</button>
-                    </form>
-                  </details>
-                  <details>
-                    <summary>Manage assigned accounts</summary>
-                    <p className="guide-hint">
-                      Both Cognito group membership and explicit event
-                      assignment here must match before any member or reviewer
-                      can view this event or its receipts.
-                    </p>
-                    <form
-                      key={ledger.budget.version}
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        const f = new FormData(e.currentTarget);
-                        const names = (k: string) =>
-                          String(f.get(k) || "")
-                            .split(",")
-                            .map((x) => x.trim())
-                            .filter(Boolean);
-                        void mutate("/access", {
-                          members: names("members"),
-                          approvers: names("approvers"),
-                        });
-                      }}
-                    >
-                      <label>
-                        Member usernames, comma separated
-                        <input
-                          name="members"
-                          defaultValue={ledger.budget.members?.join(", ")}
-                        />
-                      </label>
-                      <label>
-                        Approver usernames, comma separated
-                        <input
-                          name="approvers"
-                          defaultValue={ledger.budget.approvers?.join(", ")}
-                        />
-                      </label>
-                      <button disabled={busy}>Save access</button>
-                    </form>
-                  </details>
-                  <details>
-                    <summary>Adjust event budget</summary>
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        const f = new FormData(e.currentTarget);
-                        void mutate("/budget", {
-                          amountPaise: Math.round(
-                            Number(f.get("amount")) * 100,
-                          ),
-                          reason: f.get("reason"),
-                        });
-                      }}
-                    >
-                      <label>
-                        Revised total budget (₹)
-                        <input
-                          name="amount"
-                          type="number"
-                          min="0"
-                          step=".01"
-                          value={budgetRupeesInput}
-                          onChange={(e) => setBudgetRupeesInput(e.target.value)}
-                          required
-                        />
-                      </label>
-                      <LiveAmountImpact
-                        allocatedPaise={ledger.budget.budgetPaise}
-                        availablePaise={ledger.budget.remainingPaise}
-                        enteredRupees={Number(budgetRupeesInput)}
-                        mode="budget"
-                      />
-                      <label>
-                        Reason
-                        <input name="reason" maxLength={500} required />
-                      </label>
-                      <button disabled={busy}>Update and recalculate</button>
-                    </form>
-                  </details>
-                  <h2>Club funding priorities</h2>
-                  <p>
-                    Pending work across all events, ranked against the club’s
-                    combined unspent funds. Adjust event allocations before
-                    approving work.
-                  </p>
-                  {ranking(portfolio)}
-                  <div className="tools">
-                    <button
-                      disabled={busy}
-                      onClick={() =>
-                        run(async () => {
-                          const { csv } = (await request("/closeout")) as {
-                            csv: string;
-                          };
-                          downloadBlob(
-                            new Blob(["\uFEFF", csv], {
-                              type: "text/csv;charset=utf-8",
-                            }),
-                            "event-closeout.csv",
-                          );
-                        })
-                      }
-                    >
-                      Export approved expenses CSV
-                    </button>
-                  </div>
-                  <p className="guide-hint">
-                    Exports strictly <b>Approved</b> expenses with amount,
-                    reviewer, and UTC decision timestamp—omitting private S3
-                    receipt keys and bank details, and neutralizing spreadsheet
-                    formulas.
-                  </p>
-                </section>
-              )}
-              {section === "review" && ledger.role !== "Member" && !desk && (
-                <section className="section-page">
-                  <div className="section-page-head">
-                    <h2>Treasurer Review Desk</h2>
-                    <button
-                      type="button"
-                      onClick={() => navigateSection("claims")}
-                    >
-                      Back to Claims
-                    </button>
-                  </div>
-                  <p className="guide-hint">
-                    Select any claim below to open it inside the Review Desk:
-                  </p>
-                  {!ledger.claims.length ? (
-                    <p>No claims in this event yet.</p>
-                  ) : (
-                    ledger.claims.map((c) => (
-                      <article className="entry" key={c.id}>
-                        <div>
-                          <b>{c.title}</b>
-                          <p>
-                            {c.status} · {money(c.amountPaise)}
-                          </p>
-                        </div>
-                        <button
-                          disabled={busy}
-                          onClick={() => run(() => loadLiveDesk(event, c.id))}
-                        >
-                          Open Review Desk
-                        </button>
-                      </article>
-                    ))
-                  )}
-                </section>
-              )}
-              {section === "review" && desk && ledger.role !== "Member" && (
-                <section
-                  className="review-desk section-page"
-                  id="live-review-desk"
-                  aria-label="Treasurer Review Desk"
-                >
-                  <p className="guide-hint">
-                    <b>How the Review Desk works:</b> Amounts are calculated
-                    server-side in integer paise (counting this claim once).
-                    Receipts are fingerprinted with SHA-256 on upload so exact
-                    file duplicates are flagged even when renamed. Approval
-                    runs an atomic DynamoDB transaction checking version,
-                    pending status, and remaining budget together.
-                  </p>
-                  <div className="tools">
-                    <div>
-                      <small>TREASURER REVIEW DESK</small>
-                      <h2>{desk.claim.title}</h2>
-                      <p>
-                        {desk.claim.status} · {money(desk.claim.amountPaise)}
-                        {desk.claim.deadline
-                          ? " · Due " + desk.claim.deadline
-                          : ""}
-                      </p>
-                      {desk.claim.purpose && <p>{desk.claim.purpose}</p>}
-                    </div>
-                    <div className="tools">
-                      <button
-                        disabled={busy}
-                        onClick={() =>
-                          run(() => loadLiveDesk(event, desk.claim.id))
-                        }
-                      >
-                        Refresh preview
-                      </button>
-                      <button
-                        disabled={busy}
-                        onClick={() => {
-                          setDesk(undefined);
-                          setDeskReceipt(undefined);
-                          navigateSection("claims");
-                        }}
-                      >
-                        Close
-                      </button>
-                    </div>
-                  </div>
-                  <dl className="desk-stats">
-                    {[
-                      ["Allocated", desk.allocatedPaise],
-                      ["Approved", desk.approvedPaise],
-                      ["Pending", desk.pendingPaise],
-                      ["Available", desk.availablePaise],
-                      ["Other pending", desk.otherPendingPaise],
-                    ].map(([label, value]) => (
-                      <div key={label}>
-                        <dt>{label}</dt>
-                        <dd><AnimatedMoney paise={Number(value)} /></dd>
-                      </div>
-                    ))}
-                  </dl>
-                  <BudgetProgressBar
-                    allocatedPaise={desk.allocatedPaise}
-                    approvedPaise={desk.approvedPaise}
-                    pendingPaise={desk.pendingPaise}
-                    candidatePaise={
-                      desk.claim.status === "Pending"
-                        ? desk.claim.amountPaise
-                        : 0
-                    }
-                    label="Review Desk live budget impact"
-                  />
-                  <div className="accessLayout">
-                    <article>
-                      <h3>Receipt</h3>
-                      {!desk.claim.receiptKey ? (
-                        <p>No receipt attached.</p>
-                      ) : deskReceipt ? (
-                        <>
-                          {deskPreviewUrl ? (
-                            deskReceipt.type === "application/pdf" ? (
-                              <iframe
-                                className="desk-receipt"
-                                src={deskPreviewUrl}
-                                title="Private PDF receipt"
-                                sandbox=""
-                              />
-                            ) : (
-                              <img
-                                className="desk-receipt"
-                                src={deskPreviewUrl}
-                                alt="Private receipt attached to this claim"
-                              />
-                            )
-                          ) : (
-                            <pre className="desk-text-preview">
-                              {(() => {
-                                try {
-                                  const raw = atob(deskReceipt.data);
-                                  return raw.slice(0, 2000);
-                                } catch {
-                                  return "Binary attachment (" + (deskReceipt.name || "receipt") + ")";
-                                }
-                              })()}
-                            </pre>
-                          )}
-                          <button
-                            disabled={busy}
                             onClick={() =>
-                              downloadBlob(
-                                receiptBlob(deskReceipt),
-                                deskReceipt.name || "receipt",
+                              navigateSection(
+                                "group",
+                                atRiskGroups[0].group.id,
+                                "",
                               )
                             }
                           >
-                            Download receipt
+                            Inspect group
                           </button>
-                        </>
-                      ) : (
-                        <p>Receipt preview unavailable.</p>
-                      )}
-                    </article>
-                    <article>
-                      <h3>Exact file matches</h3>
-                      {!desk.claim.receiptKey ? (
-                        <p>No receipt attached.</p>
-                      ) : desk.receiptCheckStatus === "UNCHECKED_LEGACY" ? (
-                        <p className="desk-warning">
-                          Unchecked — this legacy receipt was uploaded before
-                          SHA-256 fingerprinting and has not been backfilled.
-                        </p>
-                      ) : !desk.matches.length ? (
-                        <>
-                          <p>
-                            No indexed exact file match found across demo
-                            events.
-                          </p>
-                          {(desk.uncheckedReceiptsCount ?? 0) > 0 && (
-                            <p className="desk-warning">
-                              {desk.uncheckedReceiptsCount} older claim(s) in
-                              this event have no SHA-256 fingerprint and remain
-                              unchecked.
-                            </p>
-                          )}
-                        </>
-                      ) : (
-                        <>
-                          <p className="desk-warning">
-                            Exact file match — the receipt bytes match a
-                            submitted version of another claim.
-                          </p>
-                          <ul>
-                            {desk.matches.map((match) => (
-                              <li key={match.claimId}>
-                                {match.title} ({match.eventId}) ·{" "}
-                                {new Date(
-                                  match.submittedAt,
-                                ).toLocaleDateString()}
-                              </li>
-                            ))}
-                          </ul>
-                        </>
-                      )}
-                    </article>
+                        );
+                      })()}
+                    </div>
                   </div>
-                  {desk.claim.status === "Pending" && (
+                ) : unresolvedForUser[0] ? (
+                  <div className="next-action-card">
+                    <div>
+                      <small>NEXT ACTION · OLDEST UNRESOLVED CLAIM</small>
+                      <h3>
+                        Review {unresolvedForUser[0].title} (
+                        {ageLabel(unresolvedForUser[0].createdAt)})
+                      </h3>
+                      <p>
+                        Waiting in{" "}
+                        {sandbox.groups.find(
+                          (g) => g.id === unresolvedForUser[0].groupId,
+                        )?.name || "Group"}{" "}
+                        · {money(unresolvedForUser[0].amountPaise)}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setReviewClaimId(unresolvedForUser[0].id);
+                        navigateSection(
+                          "review",
+                          unresolvedForUser[0].groupId,
+                          unresolvedForUser[0].eventId,
+                        );
+                      }}
+                    >
+                      Open Review Desk
+                    </button>
+                  </div>
+                ) : null}
+
+                <div className="controls-grid">
+                  <article>
+                    <h3>Action queue (Roles &amp; Joins)</h3>
+                    {pendingRoleApps.length === 0 &&
+                      pendingJoinsForUser.length === 0 && (
+                        <p>
+                          No pending role or membership requests across the
+                          club.
+                        </p>
+                      )}
+                    {pendingRoleApps.map((acct) => (
+                      <div key={acct.sub} style={{ marginBottom: 14 }}>
+                        <p>
+                          <b>{acct.displayName}</b> ({acct.email}) · Applied for{" "}
+                          <b>Sub-Treasurer</b>
+                        </p>
+                        {acct.roleReason && (
+                          <p className="guide-hint">{acct.roleReason}</p>
+                        )}
+                        <div className="tools">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              approveOrRejectRole(
+                                acct.sub,
+                                "Sub-Treasurer",
+                                "Approved via Club Oversight",
+                              )
+                            }
+                          >
+                            Approve as Sub-Treasurer
+                          </button>
+                          <button
+                            type="button"
+                            className="danger-btn"
+                            onClick={() =>
+                              approveOrRejectRole(
+                                acct.sub,
+                                "Member",
+                                "Kept as Member",
+                              )
+                            }
+                          >
+                            Decline
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                    {pendingJoinsForUser.map((req) => {
+                      const g = sandbox.groups.find((x) => x.id === req.groupId);
+                      return (
+                        <div
+                          key={`${req.groupId}-${req.sub}`}
+                          style={{ marginBottom: 14 }}
+                        >
+                          <p>
+                            <b>{req.displayName}</b> ({req.email}) ·{" "}
+                            {req.sourceGroupId ? "Transfer to " : "Join "}
+                            <b>{g?.name}</b> ({ageLabel(req.timestamp)})
+                          </p>
+                          <div className="tools">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                decideJoinRequest(
+                                  req.groupId,
+                                  req.sub,
+                                  "Approved",
+                                  `Approved for ${g?.name}`,
+                                )
+                              }
+                            >
+                              Approve join
+                            </button>
+                            <button
+                              type="button"
+                              className="danger-btn"
+                              onClick={() =>
+                                decideJoinRequest(
+                                  req.groupId,
+                                  req.sub,
+                                  "Rejected",
+                                  `Declined for ${g?.name}`,
+                                )
+                              }
+                            >
+                              Reject
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </article>
+
+                  <article>
+                    <h3>Oldest unresolved claims</h3>
+                    {unresolvedForUser.length === 0 ? (
+                      <p>All event claims are resolved.</p>
+                    ) : (
+                      <div className="claim-list">
+                        {unresolvedForUser.map((c) => {
+                          const g = sandbox.groups.find(
+                            (x) => x.id === c.groupId,
+                          );
+                          return (
+                            <div className="entry" key={c.id}>
+                              <div>
+                                <b>{c.title}</b>
+                                <p>
+                                  {g?.name} · {c.status} ·{" "}
+                                  {ageLabel(c.createdAt)} ·{" "}
+                                  {money(c.amountPaise)}
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                className="ghost-btn"
+                                onClick={() => {
+                                  setReviewClaimId(c.id);
+                                  navigateSection("review", c.groupId, c.eventId);
+                                }}
+                              >
+                                Review
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </article>
+                </div>
+
+                <h3>Group budget comparison</h3>
+                {!clubSummary.length ? (
+                  <p className="guide-hint">
+                    No groups exist yet. Open <b>Club groups</b> to create your
+                    first club group.
+                  </p>
+                ) : (
+                  <div className="workspace-cards">
+                    {clubSummary.map((item) => (
+                      <article key={item.group.id}>
+                        <h3>
+                          {item.group.name}
+                          {item.group.archived ? " (Archived)" : ""}
+                        </h3>
+                        <p>
+                          Lead: <b>{item.leadLabel}</b>
+                        </p>
+                        <dl className="desk-stats">
+                          <div>
+                            <dt>Allocated</dt>
+                            <dd>{money(item.allocated)}</dd>
+                          </div>
+                          <div>
+                            <dt>Approved</dt>
+                            <dd>{money(item.approved)}</dd>
+                          </div>
+                          <div>
+                            <dt>Pending</dt>
+                            <dd>{money(item.pending)}</dd>
+                          </div>
+                          <div>
+                            <dt>Available</dt>
+                            <dd>{money(item.available)}</dd>
+                          </div>
+                        </dl>
+                        {item.shortfall > 0 && (
+                          <p className="desk-warning">
+                            Forecast: pending claims exceed remaining by{" "}
+                            {money(item.shortfall)}.
+                          </p>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            navigateSection(
+                              "group",
+                              item.group.id,
+                              item.events[0]?.id || "",
+                            )
+                          }
+                        >
+                          Open group ledger
+                        </button>
+                      </article>
+                    ))}
+                  </div>
+                )}
+
+                <details>
+                  <summary>Role management &amp; Sub-Treasurer grants</summary>
+                  <div className="controls-grid" style={{ marginTop: 12 }}>
+                    {sandbox.accounts
+                      .filter((a) => a.sub !== currentAccount.sub)
+                      .map((a) => (
+                        <form
+                          key={a.sub}
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            const f = new FormData(e.currentTarget);
+                            approveOrRejectRole(
+                              a.sub,
+                              String(f.get("role")) as SandboxRole,
+                              "Updated via Role directory",
+                            );
+                          }}
+                        >
+                          <p>
+                            <b>{a.displayName}</b> ({a.email}) · Current:{" "}
+                            <span className="approved">{a.role}</span>
+                          </p>
+                          <label>
+                            Assigned role
+                            <select
+                              name="role"
+                              defaultValue={a.roleRequest || a.role}
+                            >
+                              <option value="Member">Member</option>
+                              <option value="Sub-Treasurer">Sub-Treasurer</option>
+                              <option value="Main Treasurer">
+                                Main Treasurer
+                              </option>
+                            </select>
+                          </label>
+                          <button type="submit">Save role</button>
+                        </form>
+                      ))}
+                  </div>
+                </details>
+              </section>
+            )}
+
+            {/* SECTION 2: CLUB GROUPS DIRECTORY */}
+            {section === "groups" && (
+              <section className="section-page" key="groups">
+                {currentAccount.role === "Member" && (
+                  <div className="next-action-card">
+                    <div>
+                      <small>MEMBER NEXT ACTION</small>
+                      {memberClarifications[0] ? (
+                        <>
+                          <h3>Reply to clarification</h3>
+                          <p>
+                            <b>{memberClarifications[0].title}</b> requires your
+                            reply
+                            {memberClarifications[0].reason
+                              ? `: "${memberClarifications[0].reason}"`
+                              : "."}
+                          </p>
+                        </>
+                      ) : (() => {
+                          const approvedGrp = sandbox.groups.find(
+                            (g) =>
+                              !g.archived &&
+                              canViewGroup(sandbox, currentAccount, g),
+                          );
+                          const targetEvt = approvedGrp
+                            ? sandbox.events.find(
+                                (e) => e.groupId === approvedGrp.id,
+                              )
+                            : undefined;
+                          if (approvedGrp && targetEvt) {
+                            return (
+                              <>
+                                <h3>Submit expense</h3>
+                                <p>
+                                  Ready in <b>{approvedGrp.name}</b> ·{" "}
+                                  {targetEvt.name} (
+                                  {money(targetEvt.remainingPaise)} remaining).
+                                </p>
+                              </>
+                            );
+                          }
+                          return (
+                            <>
+                              <h3>Request group access</h3>
+                              <p>
+                                Choose an active group below to request
+                                membership before submitting expenses.
+                              </p>
+                            </>
+                          );
+                        })()}
+                    </div>
+                    {memberClarifications[0] ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          navigateSection(
+                            "ledger",
+                            memberClarifications[0].groupId,
+                            memberClarifications[0].eventId,
+                          )
+                        }
+                      >
+                        Reply to clarification
+                      </button>
+                    ) : (() => {
+                        const approvedGrp = sandbox.groups.find(
+                          (g) =>
+                            !g.archived &&
+                            canViewGroup(sandbox, currentAccount, g),
+                        );
+                        const targetEvt = approvedGrp
+                          ? sandbox.events.find(
+                              (e) => e.groupId === approvedGrp.id,
+                            )
+                          : undefined;
+                        return approvedGrp && targetEvt ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              navigateSection(
+                                "submit",
+                                approvedGrp.id,
+                                targetEvt.id,
+                              )
+                            }
+                          >
+                            Submit expense
+                          </button>
+                        ) : null;
+                      })()}
+                  </div>
+                )}
+
+                {currentAccount.role === "Sub-Treasurer" && (
+                  <div className="next-action-card">
+                    <div>
+                      <small>SUB-TREASURER NEXT ACTION</small>
+                      {unresolvedForUser[0] ? (
+                        <>
+                          <h3>Review next claim</h3>
+                          <p>
+                            <b>{unresolvedForUser[0].title}</b> (
+                            {money(unresolvedForUser[0].amountPaise)}) waiting{" "}
+                            {ageLabel(unresolvedForUser[0].createdAt)}.
+                          </p>
+                        </>
+                      ) : pendingJoinsForUser[0] ? (
+                        <>
+                          <h3>Handle join request</h3>
+                          <p>
+                            <b>{pendingJoinsForUser[0].email}</b> requested
+                            group access.
+                          </p>
+                        </>
+                      ) : (
+                        <>
+                          <h3>Assigned groups up to date</h3>
+                          <p>
+                            All assigned group claims and membership requests
+                            are handled.
+                          </p>
+                        </>
+                      )}
+                    </div>
+                    {unresolvedForUser[0] ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReviewClaimId(unresolvedForUser[0].id);
+                          navigateSection(
+                            "review",
+                            unresolvedForUser[0].groupId,
+                            unresolvedForUser[0].eventId,
+                          );
+                        }}
+                      >
+                        Open Review Desk
+                      </button>
+                    ) : pendingJoinsForUser[0] ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          navigateSection(
+                            "group",
+                            pendingJoinsForUser[0].groupId,
+                            "",
+                          )
+                        }
+                      >
+                        Review join request
+                      </button>
+                    ) : null}
+                  </div>
+                )}
+
+                <div className="section-page-head">
+                  <h2>
+                    <Users
+                      size={20}
+                      style={{
+                        display: "inline",
+                        marginRight: 8,
+                        verticalAlign: -3,
+                        color: "#34d399",
+                      }}
+                    />
+                    Club groups directory
+                  </h2>
+                </div>
+
+                {isStaff && (
+                  <details open={!sandbox.groups.length}>
+                    <summary>Create a new club group</summary>
                     <form
-                      key={desk.claim.id + "-" + desk.version}
                       onSubmit={(e) => {
                         e.preventDefault();
                         const f = new FormData(e.currentTarget);
-                        const op = (
-                          e.nativeEvent as SubmitEvent
-                        ).submitter?.getAttribute("value");
-                        if (op)
-                          void mutate(
-                            "/claims/" + desk.claim.id + "/" + op,
-                            {
-                              reason: f.get("reason"),
-                              acknowledgeDuplicate:
-                                f.get("acknowledge") === "on",
-                            },
-                            desk.claim.id,
-                          );
+                        const name = String(f.get("name") || "").trim();
+                        const desc = String(f.get("description") || "").trim();
+                        if (!name || !desc) return;
+                        const newId = `grp-${crypto.randomUUID().slice(0, 8)}`;
+                        const lead = isMainTreasurer
+                          ? String(f.get("leadSub") || currentAccount.sub)
+                          : currentAccount.sub;
+                        const nowIso = new Date().toISOString();
+                        const managers = Array.from(
+                          new Set([currentAccount.sub, lead]),
+                        );
+                        commitSandbox(
+                          (prev) => ({
+                            ...prev,
+                            groups: [
+                              ...prev.groups,
+                              {
+                                id: newId,
+                                name,
+                                description: desc,
+                                createdAt: nowIso,
+                                leadSub: lead,
+                                managers,
+                                archived: false,
+                              },
+                            ],
+                            audit: [
+                              {
+                                id: `aud-${crypto.randomUUID()}`,
+                                scope: "group",
+                                groupId: newId,
+                                action: "Group created",
+                                reason: `Created group "${name}"`,
+                                actor: currentAccount.email,
+                                actorRole: currentAccount.role,
+                                timestamp: nowIso,
+                              },
+                              ...prev.audit,
+                            ],
+                          }),
+                          `Created group "${name}".`,
+                        );
+                        (e.currentTarget as HTMLFormElement).reset();
+                        navigateSection("group", newId, "");
                       }}
                     >
                       <label>
-                        Decision reason
-                        <input name="reason" required maxLength={500} />
+                        Group name
+                        <input
+                          name="name"
+                          required
+                          maxLength={100}
+                          placeholder="e.g., Robotics & AI Club"
+                        />
                       </label>
-                      {desk.matches.length > 0 &&
-                        desk.eligible &&
-                        ledger.role === "Treasurer" && (
-                          <label className="desk-check">
-                            <input type="checkbox" name="acknowledge" /> I
-                            reviewed the exact file match and have documented
-                            why approval is appropriate.
-                          </label>
-                        )}
-                      {desk.projectedPaise !== null && (
-                        <p
-                          className={
-                            desk.projectedPaise < 0
-                              ? "desk-warning"
-                              : "desk-estimate"
-                          }
-                        >
-                          {money(desk.availablePaise)} available.{" "}
-                          {desk.projectedPaise < 0
-                            ? "Approving this " +
-                              money(desk.claim.amountPaise) +
-                              " claim would exceed the budget by " +
-                              money(-desk.projectedPaise)
-                            : "Approving this " +
-                              money(desk.claim.amountPaise) +
-                              " claim would leave " +
-                              money(desk.projectedPaise)}
-                          .
-                        </p>
+                      <label>
+                        Description
+                        <input
+                          name="description"
+                          required
+                          maxLength={500}
+                          placeholder="Autonomous rovers, workshops, and national competitions"
+                        />
+                      </label>
+                      {isMainTreasurer && (
+                        <label>
+                          Assign Lead Sub-Treasurer
+                          <select name="leadSub" defaultValue="acc-sub-treasurer">
+                            {sandbox.accounts
+                              .filter(
+                                (a) =>
+                                  a.role === "Sub-Treasurer" ||
+                                  a.role === "Main Treasurer",
+                              )
+                              .map((a) => (
+                                <option key={a.sub} value={a.sub}>
+                                  {a.displayName} ({a.role})
+                                </option>
+                              ))}
+                          </select>
+                        </label>
                       )}
-                      {ledger.role === "Treasurer" &&
-                        (!desk.eligible ||
-                          desk.claim.amountPaise > desk.availablePaise) && (
-                          <div className="desk-warning">
-                            {desk.claim.amountPaise > desk.availablePaise ? (
-                              <>
-                                <b>Approve funding is locked:</b> Only{" "}
-                                {money(desk.availablePaise)} remains, which
-                                cannot cover this{" "}
-                                {money(desk.claim.amountPaise)} claim (short by{" "}
-                                {money(
-                                  desk.claim.amountPaise - desk.availablePaise,
-                                )}
-                                ).
-                              </>
-                            ) : desk.blockingClaim ? (
-                              <>
-                                <b>Approve funding is queued:</b> Higher-ranked
-                                claim <b>{desk.blockingClaim.title}</b> must be
-                                decided first.{" "}
+                      <button type="submit">Create group</button>
+                    </form>
+                  </details>
+                )}
+
+                {!sandbox.groups.length ? (
+                  <article>
+                    <h3>No club groups created yet</h3>
+                    <p>
+                      {isStaff
+                        ? "Create the club’s first group above to get started."
+                        : "Switch to Main Treasurer or Sub-Treasurer above to create the first group, then return as Member to request access."}
+                    </p>
+                  </article>
+                ) : (
+                  <div className="workspace-cards">
+                    {sandbox.groups.map((g) => {
+                      const allowed = canViewGroup(sandbox, currentAccount, g);
+                      const req = sandbox.memberships.find(
+                        (m) =>
+                          m.groupId === g.id && m.sub === currentAccount.sub,
+                      );
+                      const lead = sandbox.accounts.find(
+                        (a) => a.sub === g.leadSub,
+                      );
+                      const evCount = sandbox.events.filter(
+                        (e) => e.groupId === g.id,
+                      ).length;
+                      return (
+                        <article key={g.id}>
+                          <div>
+                            <div className="claim-card-meta">
+                              <span>{evCount} event(s)</span>
+                              {g.archived && (
+                                <span className="pending">Archived</span>
+                              )}
+                            </div>
+                            <h3>{g.name}</h3>
+                            <p>{g.description}</p>
+                            <p style={{ marginTop: 8 }}>
+                              Lead:{" "}
+                              <b>
+                                {lead
+                                  ? `${lead.displayName} (${lead.role})`
+                                  : "Main Treasurer"}
+                              </b>
+                            </p>
+                          </div>
+
+                          {allowed ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const firstEvt = sandbox.events.find(
+                                  (e) => e.groupId === g.id,
+                                );
+                                navigateSection(
+                                  "group",
+                                  g.id,
+                                  firstEvt?.id || "",
+                                );
+                              }}
+                            >
+                              Open group workspace
+                            </button>
+                          ) : req?.status === "Pending" ? (
+                            <p className="guide-hint" style={{ margin: 0 }}>
+                              <span className="pending">Pending approval</span>{" "}
+                              — Waiting for {g.name} lead or Main Treasurer.
+                            </p>
+                          ) : (
+                            <form
+                              style={{ margin: 0, padding: 0, border: 0, background: "transparent", boxShadow: "none" }}
+                              onSubmit={(e) => {
+                                e.preventDefault();
+                                const f = new FormData(e.currentTarget);
+                                const src = String(f.get("source") || "");
+                                const nowIso = new Date().toISOString();
+                                commitSandbox((prev) => {
+                                  const existing = prev.memberships.find(
+                                    (m) =>
+                                      m.groupId === g.id &&
+                                      m.sub === currentAccount.sub,
+                                  );
+                                  const filtered = existing
+                                    ? prev.memberships.filter(
+                                        (m) =>
+                                          !(
+                                            m.groupId === g.id &&
+                                            m.sub === currentAccount.sub
+                                          ),
+                                      )
+                                    : prev.memberships;
+                                  return {
+                                    ...prev,
+                                    memberships: [
+                                      ...filtered,
+                                      {
+                                        groupId: g.id,
+                                        sub: currentAccount.sub,
+                                        email: currentAccount.email,
+                                        displayName: currentAccount.displayName,
+                                        status: "Pending",
+                                        sourceGroupId: src || undefined,
+                                        timestamp: nowIso,
+                                      },
+                                    ],
+                                    audit: [
+                                      {
+                                        id: `aud-${crypto.randomUUID()}`,
+                                        scope: "group",
+                                        groupId: g.id,
+                                        action: src
+                                          ? "Transfer requested"
+                                          : "Join requested",
+                                        reason: `Requested access to ${g.name}`,
+                                        actor: currentAccount.email,
+                                        actorRole: currentAccount.role,
+                                        timestamp: nowIso,
+                                      },
+                                      ...prev.audit,
+                                    ],
+                                  };
+                                }, `Join request submitted for ${g.name}.`);
+                              }}
+                            >
+                              {req?.status === "Rejected" && (
+                                <p className="desk-warning">
+                                  Declined: {req.reason || "Request rejected."}
+                                </p>
+                              )}
+                              <label>
+                                Access option
+                                <select name="source">
+                                  <option value="">
+                                    Join as additional group
+                                  </option>
+                                  {sandbox.groups
+                                    .filter(
+                                      (other) =>
+                                        other.id !== g.id &&
+                                        canViewGroup(
+                                          sandbox,
+                                          currentAccount,
+                                          other,
+                                        ) &&
+                                        !canManageGroup(currentAccount, other),
+                                    )
+                                    .map((other) => (
+                                      <option key={other.id} value={other.id}>
+                                        Transfer from {other.name}
+                                      </option>
+                                    ))}
+                                </select>
+                              </label>
+                              <button type="submit" disabled={g.archived}>
+                                Request access
+                              </button>
+                            </form>
+                          )}
+                        </article>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {/* SECTION 3: MY PROFILE & ROLE PROMOTION */}
+            {section === "profile" && (
+              <section className="section-page" key="profile">
+                <h2>My profile &amp; role application</h2>
+                <p className="guide-hint">
+                  Signed in as <b>{currentAccount.email}</b> · Active role:{" "}
+                  <span className="approved">{currentAccount.role}</span>
+                </p>
+                <div className="controls-grid">
+                  <article>
+                    <h3>Profile details</h3>
+                    <form
+                      key={currentAccount.sub + currentAccount.displayName}
+                      style={{
+                        border: 0,
+                        padding: 0,
+                        margin: 0,
+                        background: "transparent",
+                        boxShadow: "none",
+                      }}
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const f = new FormData(e.currentTarget);
+                        const dn = String(f.get("displayName") || "").trim();
+                        const dept = String(f.get("department") || "").trim();
+                        const bio = String(f.get("bio") || "").trim();
+                        if (!dn) return;
+                        commitSandbox(
+                          (prev) => ({
+                            ...prev,
+                            accounts: prev.accounts.map((a) =>
+                              a.sub === currentAccount.sub
+                                ? {
+                                    ...a,
+                                    displayName: dn,
+                                    department: dept,
+                                    bio,
+                                  }
+                                : a,
+                            ),
+                          }),
+                          "Profile details saved.",
+                        );
+                      }}
+                    >
+                      <label>
+                        Display name
+                        <input
+                          name="displayName"
+                          required
+                          defaultValue={currentAccount.displayName}
+                        />
+                      </label>
+                      <label>
+                        Department / club committee
+                        <input
+                          name="department"
+                          defaultValue={currentAccount.department}
+                        />
+                      </label>
+                      <label>
+                        Responsibilities / bio
+                        <input name="bio" defaultValue={currentAccount.bio} />
+                      </label>
+                      <button type="submit">Save profile</button>
+                    </form>
+                  </article>
+
+                  <article>
+                    <h3>Sub-Treasurer promotion</h3>
+                    {currentAccount.role === "Main Treasurer" ? (
+                      <p>
+                        You are the <b>Main Treasurer</b> with full club-wide
+                        oversight and role approval authority.
+                      </p>
+                    ) : currentAccount.role === "Sub-Treasurer" ? (
+                      <p>
+                        <span className="approved">Approved Sub-Treasurer</span>{" "}
+                        — You can lead assigned groups, approve member joins,
+                        create events, and review claims.
+                      </p>
+                    ) : currentAccount.roleRequest ? (
+                      <p className="guide-hint">
+                        <span className="pending">Pending approval</span> —{" "}
+                        {currentAccount.roleReason}
+                      </p>
+                    ) : (
+                      <form
+                        style={{
+                          border: 0,
+                          padding: 0,
+                          margin: 0,
+                          background: "transparent",
+                          boxShadow: "none",
+                        }}
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          const f = new FormData(e.currentTarget);
+                          const reason = String(f.get("reason") || "").trim();
+                          if (!reason) return;
+                          const nowIso = new Date().toISOString();
+                          commitSandbox(
+                            (prev) => ({
+                              ...prev,
+                              accounts: prev.accounts.map((a) =>
+                                a.sub === currentAccount.sub
+                                  ? {
+                                      ...a,
+                                      roleRequest: "Sub-Treasurer",
+                                      roleReason: reason,
+                                    }
+                                  : a,
+                              ),
+                              audit: [
+                                {
+                                  id: `aud-${crypto.randomUUID()}`,
+                                  scope: "club",
+                                  action: "Sub-Treasurer requested",
+                                  reason,
+                                  actor: currentAccount.email,
+                                  actorRole: currentAccount.role,
+                                  timestamp: nowIso,
+                                },
+                                ...prev.audit,
+                              ],
+                            }),
+                            "Sub-Treasurer application sent to Main Treasurer Action Queue & Notifications!",
+                          );
+                        }}
+                      >
+                        <p>
+                          Apply for Sub-Treasurer access. Switch to{" "}
+                          <b>Main Treasurer</b> above to approve or decline it
+                          live from the Notifications popup!
+                        </p>
+                        <label>
+                          Reason for Sub-Treasurer access
+                          <input
+                            name="reason"
+                            required
+                            placeholder="e.g., Elected co-treasurer for Spring TechFest"
+                          />
+                        </label>
+                        <button type="submit">Apply for Sub-Treasurer</button>
+                      </form>
+                    )}
+                  </article>
+                </div>
+              </section>
+            )}
+
+            {/* SECTION 4: GROUP EVENTS & MANAGEMENT */}
+            {section === "group" && activeGroup && canViewActiveGroup && (
+              <section className="section-page" key={`grp-${activeGroup.id}`}>
+                <div className="section-page-head">
+                  <h2>
+                    {activeGroup.name}
+                    {activeGroup.archived ? " (Archived · Read-only)" : ""}
+                  </h2>
+                  <button
+                    type="button"
+                    className="ghost-btn"
+                    onClick={() => navigateSection("groups")}
+                  >
+                    Back to groups
+                  </button>
+                </div>
+                <p>{activeGroup.description}</p>
+
+                {activeGroup.archived && (
+                  <div className="archive-banner">
+                    <b>Archived group (read-only mode):</b> New joins, events,
+                    and edits are stopped. Past ledgers, receipts, Closeout CSV,
+                    and audit logs remain readable.
+                  </div>
+                )}
+
+                {canManageActiveGroup && (
+                  <div className="controls-grid">
+                    {!activeGroup.archived && (
+                      <details open={!activeGroupEvents.length}>
+                        <summary>Create event &amp; allocate budget</summary>
+                        <form
+                          style={{
+                            border: 0,
+                            padding: "12px 0 0",
+                            margin: 0,
+                            background: "transparent",
+                            boxShadow: "none",
+                          }}
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            const f = new FormData(e.currentTarget);
+                            const name = String(f.get("name") || "").trim();
+                            const amt = Math.round(
+                              Number(f.get("budget") || 0) * 100,
+                            );
+                            if (!name || amt <= 0) return;
+                            const newEvtId = `evt-${crypto.randomUUID().slice(0, 8)}`;
+                            const nowIso = new Date().toISOString();
+                            commitSandbox(
+                              (prev) => ({
+                                ...prev,
+                                events: [
+                                  ...prev.events,
+                                  {
+                                    id: newEvtId,
+                                    groupId: activeGroup.id,
+                                    name,
+                                    budgetPaise: amt,
+                                    remainingPaise: amt,
+                                    version: 1,
+                                    createdAt: nowIso,
+                                  },
+                                ],
+                                audit: [
+                                  {
+                                    id: `aud-${crypto.randomUUID()}`,
+                                    scope: "event",
+                                    groupId: activeGroup.id,
+                                    eventId: newEvtId,
+                                    action: "Event created",
+                                    reason: `Allocated ${money(amt)} for "${name}"`,
+                                    actor: currentAccount.email,
+                                    actorRole: currentAccount.role,
+                                    timestamp: nowIso,
+                                  },
+                                  ...prev.audit,
+                                ],
+                              }),
+                              `Created event "${name}" with ${money(amt)}.`,
+                            );
+                            (e.currentTarget as HTMLFormElement).reset();
+                            navigateSection("ledger", activeGroup.id, newEvtId);
+                          }}
+                        >
+                          <label>
+                            Event name
+                            <input
+                              name="name"
+                              required
+                              placeholder="e.g., Robotics Arena Finals"
+                            />
+                          </label>
+                          <label>
+                            Allocated budget (₹)
+                            <input
+                              name="budget"
+                              type="number"
+                              min="1"
+                              step="0.01"
+                              required
+                              placeholder="3000"
+                            />
+                          </label>
+                          <button type="submit">Create event</button>
+                        </form>
+                      </details>
+                    )}
+
+                    <details open={pendingJoinsForUser.some((r) => r.groupId === activeGroup.id)}>
+                      <summary>
+                        Membership requests &amp; roster (
+                        {
+                          sandbox.memberships.filter(
+                            (m) =>
+                              m.groupId === activeGroup.id &&
+                              m.status === "Pending",
+                          ).length
+                        }{" "}
+                        pending)
+                      </summary>
+                      <div style={{ marginTop: 10 }}>
+                        {sandbox.memberships
+                          .filter(
+                            (m) =>
+                              m.groupId === activeGroup.id &&
+                              m.status === "Pending",
+                          )
+                          .map((r) => (
+                            <div
+                              className="entry"
+                              key={`${r.groupId}-${r.sub}`}
+                            >
+                              <div>
+                                <b>{r.displayName}</b>
+                                <p>{r.email}</p>
+                              </div>
+                              <div className="claim-actions">
                                 <button
                                   type="button"
-                                  className="secondary-btn"
-                                  style={{
-                                    width: "auto",
-                                    marginBottom: 0,
-                                    marginTop: 8,
-                                  }}
-                                  disabled={busy}
+                                  disabled={activeGroup.archived}
                                   onClick={() =>
-                                    void run(() =>
-                                      loadLiveDesk(event, desk.blockingClaim!.id),
+                                    decideJoinRequest(
+                                      activeGroup.id,
+                                      r.sub,
+                                      "Approved",
+                                      `Approved for ${activeGroup.name}`,
                                     )
                                   }
                                 >
-                                  Open {desk.blockingClaim.title}
+                                  Approve
                                 </button>
-                              </>
-                            ) : (
-                              "Approve funding is locked because remaining funds are insufficient."
-                            )}
-                          </div>
+                                <button
+                                  type="button"
+                                  className="danger-btn"
+                                  disabled={activeGroup.archived}
+                                  onClick={() =>
+                                    decideJoinRequest(
+                                      activeGroup.id,
+                                      r.sub,
+                                      "Rejected",
+                                      `Declined for ${activeGroup.name}`,
+                                    )
+                                  }
+                                >
+                                  Reject
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        {sandbox.memberships.filter(
+                          (m) =>
+                            m.groupId === activeGroup.id &&
+                            m.status === "Approved",
+                        ).length === 0 ? (
+                          <p>No approved members yet.</p>
+                        ) : (
+                          sandbox.memberships
+                            .filter(
+                              (m) =>
+                                m.groupId === activeGroup.id &&
+                                m.status === "Approved",
+                            )
+                            .map((m) => (
+                              <div
+                                className="tools"
+                                style={{ marginTop: 8 }}
+                                key={m.sub}
+                              >
+                                <span>
+                                  <b>{m.displayName}</b> ({m.email})
+                                </span>
+                                <button
+                                  type="button"
+                                  className="danger-btn"
+                                  disabled={activeGroup.archived}
+                                  onClick={() => {
+                                    const nowIso = new Date().toISOString();
+                                    commitSandbox(
+                                      (prev) => ({
+                                        ...prev,
+                                        memberships: prev.memberships.filter(
+                                          (x) =>
+                                            !(
+                                              x.groupId === activeGroup.id &&
+                                              x.sub === m.sub
+                                            ),
+                                        ),
+                                        notices: [
+                                          {
+                                            id: `not-${crypto.randomUUID()}`,
+                                            targetSub: m.sub,
+                                            type: "MEMBER_REMOVED",
+                                            title: `Removed from ${activeGroup.name}`,
+                                            detail: `Access updated by ${currentAccount.email}.`,
+                                            timestamp: nowIso,
+                                          },
+                                          ...prev.notices,
+                                        ],
+                                      }),
+                                      `Removed ${m.displayName} from ${activeGroup.name}.`,
+                                    );
+                                  }}
+                                >
+                                  Remove access
+                                </button>
+                              </div>
+                            ))
                         )}
-                      <div className="tools">
-                        {ledger.role === "Treasurer" && (
+                      </div>
+                    </details>
+
+                    <details className="danger-zone">
+                      <summary>
+                        Archive group (default) or delete empty group
+                      </summary>
+                      <div style={{ marginTop: 10 }}>
+                        <p className="guide-hint">
+                          Archiving stops new claims and joins while preserving
+                          all budgets, receipts, CSV exports, and history in
+                          read-only mode.
+                        </p>
+                        <div className="claim-actions">
+                          {!activeGroup.archived ? (
+                            <button
+                              type="button"
+                              className="secondary-btn"
+                              onClick={() => {
+                                const nowIso = new Date().toISOString();
+                                commitSandbox(
+                                  (prev) => ({
+                                    ...prev,
+                                    groups: prev.groups.map((g) =>
+                                      g.id === activeGroup.id
+                                        ? {
+                                            ...g,
+                                            archived: true,
+                                            archiveReason:
+                                              "Archived by treasurer",
+                                          }
+                                        : g,
+                                    ),
+                                    audit: [
+                                      {
+                                        id: `aud-${crypto.randomUUID()}`,
+                                        scope: "group",
+                                        groupId: activeGroup.id,
+                                        action: "Group archived",
+                                        reason: "Moved to read-only archive",
+                                        actor: currentAccount.email,
+                                        actorRole: currentAccount.role,
+                                        timestamp: nowIso,
+                                      },
+                                      ...prev.audit,
+                                    ],
+                                  }),
+                                  `Archived ${activeGroup.name}.`,
+                                );
+                              }}
+                            >
+                              Archive group
+                            </button>
+                          ) : (
+                            isMainTreasurer && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  commitSandbox(
+                                    (prev) => ({
+                                      ...prev,
+                                      groups: prev.groups.map((g) =>
+                                        g.id === activeGroup.id
+                                          ? {
+                                              ...g,
+                                              archived: false,
+                                              archiveReason: undefined,
+                                            }
+                                          : g,
+                                      ),
+                                    }),
+                                    `Reopened ${activeGroup.name}.`,
+                                  )
+                                }
+                              >
+                                Reopen group
+                              </button>
+                            )
+                          )}
                           <button
-                            value="approve"
+                            type="button"
+                            className="danger-btn"
                             disabled={
-                              busy ||
-                              !desk.eligible ||
-                              desk.claim.amountPaise > desk.availablePaise
+                              activeGroupEvents.length > 0 ||
+                              sandbox.memberships.some(
+                                (m) => m.groupId === activeGroup.id,
+                              )
+                            }
+                            onClick={() => {
+                              commitSandbox(
+                                (prev) => ({
+                                  ...prev,
+                                  groups: prev.groups.filter(
+                                    (g) => g.id !== activeGroup.id,
+                                  ),
+                                }),
+                                `Permanently deleted empty group ${activeGroup.name}.`,
+                              );
+                              navigateSection("groups", "", "");
+                            }}
+                          >
+                            Delete permanently (empty only)
+                          </button>
+                        </div>
+                      </div>
+                    </details>
+                  </div>
+                )}
+
+                <h3>Group events</h3>
+                {!activeGroupEvents.length ? (
+                  <p className="guide-hint">
+                    No events created in {activeGroup.name} yet.
+                  </p>
+                ) : (
+                  <div className="workspace-cards">
+                    {activeGroupEvents.map((ev) => {
+                      const evPending = sandbox.claims
+                        .filter(
+                          (c) =>
+                            c.eventId === ev.id &&
+                            (c.status === "Pending" ||
+                              c.status === "Clarification requested"),
+                        )
+                        .reduce((s, c) => s + c.amountPaise, 0);
+                      return (
+                        <article key={ev.id}>
+                          <div>
+                            <Wallet
+                              size={18}
+                              style={{ color: "#34d399", marginBottom: 6 }}
+                            />
+                            <h3>{ev.name}</h3>
+                            <p>
+                              <AnimatedMoney paise={ev.remainingPaise} />{" "}
+                              remaining · <AnimatedMoney paise={evPending} />{" "}
+                              pending
+                            </p>
+                            <BudgetProgressBar
+                              allocatedPaise={ev.budgetPaise}
+                              approvedPaise={ev.budgetPaise - ev.remainingPaise}
+                              pendingPaise={evPending}
+                              label={`${ev.name} budget`}
+                            />
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              navigateSection("ledger", activeGroup.id, ev.id)
                             }
                           >
-                            Approve funding
+                            Open event ledger
+                          </button>
+                        </article>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {/* SECTION 5: EVENT LEDGER, PRIORITIES, CLAIMS & CLOSEOUT CSV */}
+            {section === "ledger" &&
+              activeGroup &&
+              canViewActiveGroup &&
+              activeEvent && (
+                <section className="section-page" key={`evt-${activeEvent.id}`}>
+                  <div className="section-page-head">
+                    <h2>
+                      {activeEvent.name} · Budget &amp; Claims
+                    </h2>
+                    <div className="claim-actions">
+                      {!activeGroup.archived &&
+                        currentAccount.role === "Member" && (
+                          <button
+                            type="button"
+                            onClick={() => navigateSection("submit")}
+                          >
+                            Submit a new claim
                           </button>
                         )}
-                        <button value="clarify" disabled={busy}>
-                          Request clarification
+                      {canManageActiveGroup && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const csv = generateCloseoutCsv(
+                              sandbox,
+                              activeEvent,
+                            );
+                            downloadBlob(
+                              new Blob(["\uFEFF", csv], {
+                                type: "text/csv;charset=utf-8",
+                              }),
+                              `${activeEvent.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-closeout.csv`,
+                            );
+                            setStatusMessage(
+                              "Exported official Closeout CSV (approved expenses only, bank details omitted, spreadsheet formulas neutralized).",
+                            );
+                          }}
+                        >
+                          Export Closeout CSV
                         </button>
-                        <button value="reject" disabled={busy}>
-                          Reject
-                        </button>
-                      </div>
-                    </form>
+                      )}
+                      <button
+                        type="button"
+                        className="ghost-btn"
+                        onClick={() => navigateSection("group")}
+                      >
+                        Back to group
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Enclosed Telemetry Panel */}
+                  <div className="telemetry-panel">
+                    <div className="metrics">
+                      <article>
+                        <small>Allocated budget</small>
+                        <strong>
+                          <AnimatedMoney paise={activeEvent.budgetPaise} />
+                        </strong>
+                      </article>
+                      <article>
+                        <small>Remaining available</small>
+                        <strong>
+                          <AnimatedMoney paise={activeEvent.remainingPaise} />
+                        </strong>
+                      </article>
+                      <article>
+                        <small>Approved / spent</small>
+                        <strong>
+                          <AnimatedMoney
+                            paise={
+                              activeEvent.budgetPaise -
+                              activeEvent.remainingPaise
+                            }
+                          />
+                        </strong>
+                      </article>
+                      <article>
+                        <small>Pending committed</small>
+                        <strong>
+                          <AnimatedMoney
+                            paise={activeEventClaims
+                              .filter(
+                                (c) =>
+                                  c.status === "Pending" ||
+                                  c.status === "Clarification requested",
+                              )
+                              .reduce((s, c) => s + c.amountPaise, 0)}
+                          />
+                        </strong>
+                      </article>
+                    </div>
+                    <BudgetProgressBar
+                      allocatedPaise={activeEvent.budgetPaise}
+                      approvedPaise={
+                        activeEvent.budgetPaise - activeEvent.remainingPaise
+                      }
+                      pendingPaise={activeEventClaims
+                        .filter(
+                          (c) =>
+                            c.status === "Pending" ||
+                            c.status === "Clarification requested",
+                        )
+                        .reduce((s, c) => s + c.amountPaise, 0)}
+                      label={`${activeEvent.name} utilization`}
+                    />
+                  </div>
+
+                  {canManageActiveGroup && (
+                    <div className="controls-grid">
+                      {!activeGroup.archived && (
+                        <details>
+                          <summary>Adjust event allocation</summary>
+                          <form
+                            style={{
+                              border: 0,
+                              padding: "12px 0 0",
+                              margin: 0,
+                              background: "transparent",
+                              boxShadow: "none",
+                            }}
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              const f = new FormData(e.currentTarget);
+                              const nextPaise = Math.round(
+                                Number(budgetRupeesInput || 0) * 100,
+                              );
+                              const spent =
+                                activeEvent.budgetPaise -
+                                activeEvent.remainingPaise;
+                              if (nextPaise < spent) {
+                                setStatusMessage(
+                                  `Budget cannot be reduced below ${money(spent)} already approved.`,
+                                );
+                                return;
+                              }
+                              const reason = String(
+                                f.get("reason") || "",
+                              ).trim();
+                              const nowIso = new Date().toISOString();
+                              commitSandbox(
+                                (prev) => ({
+                                  ...prev,
+                                  events: prev.events.map((ev) =>
+                                    ev.id === activeEvent.id
+                                      ? {
+                                          ...ev,
+                                          budgetPaise: nextPaise,
+                                          remainingPaise: nextPaise - spent,
+                                          version: ev.version + 1,
+                                        }
+                                      : ev,
+                                  ),
+                                  audit: [
+                                    {
+                                      id: `aud-${crypto.randomUUID()}`,
+                                      scope: "event",
+                                      groupId: activeGroup.id,
+                                      eventId: activeEvent.id,
+                                      action: "Budget adjusted",
+                                      reason: `${reason} (Revised allocation: ${money(nextPaise)})`,
+                                      actor: currentAccount.email,
+                                      actorRole: currentAccount.role,
+                                      timestamp: nowIso,
+                                    },
+                                    ...prev.audit,
+                                  ],
+                                }),
+                                `Revised ${activeEvent.name} budget to ${money(nextPaise)}.`,
+                              );
+                            }}
+                          >
+                            <label>
+                              Revised budget (₹)
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                value={budgetRupeesInput}
+                                onChange={(e) =>
+                                  setBudgetRupeesInput(e.target.value)
+                                }
+                                required
+                              />
+                            </label>
+                            <LiveAmountImpact
+                              allocatedPaise={activeEvent.budgetPaise}
+                              availablePaise={activeEvent.remainingPaise}
+                              enteredRupees={Number(budgetRupeesInput)}
+                              mode="budget"
+                            />
+                            <label>
+                              Adjustment reason
+                              <input name="reason" required maxLength={500} />
+                            </label>
+                            <button type="submit">Update budget</button>
+                          </form>
+                        </details>
+                      )}
+
+                      <details open={activeEventRanking.length > 0}>
+                        <summary>
+                          AI Funding Priorities ({activeEventRanking.length})
+                        </summary>
+                        {!activeEventRanking.length ? (
+                          <p style={{ marginTop: 10 }}>
+                            No pending claims to rank.
+                          </p>
+                        ) : (
+                          <ol className="priority-list">
+                            {activeEventRanking.map((r, idx) => (
+                              <li className="priority-row" key={r.id}>
+                                <div className="priority-main">
+                                  <span className="priority-rank">
+                                    #{idx + 1}
+                                  </span>
+                                  <div>
+                                    <b>{r.title}</b>
+                                    <p style={{ margin: "2px 0 0", fontSize: 13 }}>
+                                      {r.reason} · Score {r.score}
+                                    </p>
+                                  </div>
+                                </div>
+                                <div className="priority-aside">
+                                  <span>{money(r.amountPaise)}</span>
+                                  <span
+                                    className={r.fund ? "approved" : "pending"}
+                                  >
+                                    {r.fund ? "Fund" : "Defer"}
+                                  </span>
+                                </div>
+                              </li>
+                            ))}
+                          </ol>
+                        )}
+                      </details>
+                    </div>
                   )}
-                  <h3>Claim timeline</h3>
-                  {desk.audit.length === 0
-                    ? "No claim events yet."
-                    : desk.audit.map((a) => (
-                        <p key={a.SK}>
-                          {a.action} · {a.reason}{" "}
-                          {new Date(a.timestamp).toLocaleString()} · Recorded by{" "}
-                          {a.approver}
-                          {a.acknowledgedDuplicate
-                            ? " · Exact file match acknowledged"
-                            : ""}
-                        </p>
+
+                  <h3>Claims ({visibleLedgerClaims.length})</h3>
+                  {!visibleLedgerClaims.length ? (
+                    <p className="guide-hint">No claims in this event yet.</p>
+                  ) : (
+                    <div className="claim-list">
+                      {visibleLedgerClaims.map((c) => (
+                        <article className="claim-card" key={c.id}>
+                          <div className="claim-card-head">
+                            <div className="claim-card-title">
+                              <b>{c.title}</b>
+                              <div className="claim-card-meta">
+                                <span>{c.category}</span>
+                                <span>·</span>
+                                <span>Submitted by {c.submitterName}</span>
+                                {c.deadline && (
+                                  <>
+                                    <span>·</span>
+                                    <span>Due {c.deadline}</span>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                            <div className="claim-card-amount">
+                              <strong>{money(c.amountPaise)}</strong>
+                              <span
+                                className={
+                                  c.status === "Approved"
+                                    ? "approved"
+                                    : c.status === "Rejected"
+                                      ? "rejected"
+                                      : "pending"
+                                }
+                              >
+                                {c.status}
+                              </span>
+                            </div>
+                          </div>
+
+                          {c.purpose && <p style={{ margin: 0 }}>{c.purpose}</p>}
+                          {c.reason && (
+                            <p className="guide-hint" style={{ margin: 0 }}>
+                              <b>Reviewer note:</b> {c.reason}
+                            </p>
+                          )}
+
+                          <div className="claim-actions">
+                            {canManageActiveGroup && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setReviewClaimId(c.id);
+                                  navigateSection(
+                                    "review",
+                                    activeGroup.id,
+                                    activeEvent.id,
+                                  );
+                                }}
+                              >
+                                Open Review Desk
+                              </button>
+                            )}
+                            {c.receipt && (
+                              <button
+                                type="button"
+                                className="ghost-btn"
+                                onClick={() =>
+                                  downloadBlob(
+                                    receiptBlob(c.receipt!),
+                                    c.receipt!.name,
+                                  )
+                                }
+                              >
+                                Download receipt ({c.receipt.name})
+                              </button>
+                            )}
+                          </div>
+
+                          {!activeGroup.archived &&
+                            currentAccount.role === "Member" &&
+                            c.submitterSub === currentAccount.sub &&
+                            c.status === "Clarification requested" && (
+                              <form
+                                style={{
+                                  margin: "6px 0 0",
+                                  padding: "14px",
+                                  background: "rgba(4, 15, 12, 0.72)",
+                                }}
+                                onSubmit={(e) => {
+                                  e.preventDefault();
+                                  const f = new FormData(e.currentTarget);
+                                  const text = String(f.get("reason") || "");
+                                  void (async () => {
+                                    try {
+                                      const rec = await readSandboxReceipt(
+                                        replyFiles[c.id] || null,
+                                        "clarification reply",
+                                      );
+                                      decideClaimAction(
+                                        c.id,
+                                        "reply",
+                                        text,
+                                        false,
+                                        rec,
+                                      );
+                                      setReplyFiles((prev) => ({
+                                        ...prev,
+                                        [c.id]: null,
+                                      }));
+                                    } catch (err) {
+                                      setStatusMessage((err as Error).message);
+                                    }
+                                  })();
+                                }}
+                              >
+                                <label>
+                                  Your clarification response
+                                  <input name="reason" required maxLength={500} />
+                                </label>
+                                <ReceiptFileField
+                                  label="Replacement receipt (optional)"
+                                  inputName="file"
+                                  contextLabel="clarification reply"
+                                  file={replyFiles[c.id] || null}
+                                  onChange={(file) =>
+                                    setReplyFiles((prev) => ({
+                                      ...prev,
+                                      [c.id]: file,
+                                    }))
+                                  }
+                                />
+                                <button type="submit" style={{ marginTop: 10 }}>
+                                  Send clarification &amp; resubmit
+                                </button>
+                              </form>
+                            )}
+                        </article>
                       ))}
+                    </div>
+                  )}
                 </section>
               )}
-              {section === "priorities" && ledger.role !== "Member" && (
-                <section className="section-page" key="priorities">
-                  <h2>Event funding order</h2>
-                  <p>
-                    The text classifier estimates operational importance. Nearer
-                    deadlines add urgency. Review the evidence before deciding.
-                  </p>
-                  {ranking(ledger.ranking)}
-                </section>
-              )}
-              {section === "submit" && ledger.role === "Member" && (
+
+            {/* SECTION 6: SUBMIT CLAIM (MEMBER) */}
+            {section === "submit" &&
+              activeGroup &&
+              canViewActiveGroup &&
+              activeEvent &&
+              !activeGroup.archived &&
+              currentAccount.role === "Member" && (
                 <section className="section-page" key="submit">
+                  <div className="section-page-head">
+                    <h2>{activeEvent.name} · Submit a claim</h2>
+                    <button
+                      type="button"
+                      className="ghost-btn"
+                      onClick={() => navigateSection("ledger")}
+                    >
+                      Back to ledger
+                    </button>
+                  </div>
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
-                      const form = e.currentTarget,
-                        f = new FormData(form);
-                      void run(async () => {
+                      const form = e.currentTarget;
+                      const f = new FormData(form);
+                      const title = String(f.get("title") || "").trim();
+                      const purpose = String(f.get("purpose") || "").trim();
+                      const category = String(f.get("category") || "Supplies");
+                      const deadline = String(f.get("deadline") || "").trim();
+                      const amountPaise = Math.round(
+                        Number(claimRupeesInput || 0) * 100,
+                      );
+                      if (!title || amountPaise <= 0) return;
+
+                      void (async () => {
                         try {
-                          const receiptFields = await encodeValidatedReceipt(
+                          const rec = await readSandboxReceipt(
                             submitFile,
                             "claim",
                           );
-                          await request("/claims", {
-                            title: f.get("title"),
-                            purpose: f.get("purpose"),
-                            deadline: f.get("deadline"),
-                            amountPaise: Math.round(
-                              Number(f.get("amount")) * 100,
-                            ),
-                            ...receiptFields,
-                          });
-                          set(await request());
+                          const nowIso = new Date().toISOString();
+                          const newClaimId = `clm-${crypto.randomUUID().slice(0, 8)}`;
+                          commitSandbox(
+                            (prev) => ({
+                              ...prev,
+                              claims: [
+                                {
+                                  id: newClaimId,
+                                  groupId: activeGroup.id,
+                                  eventId: activeEvent.id,
+                                  title,
+                                  amountPaise,
+                                  category,
+                                  purpose,
+                                  deadline: deadline || undefined,
+                                  status: "Pending",
+                                  submitterSub: currentAccount.sub,
+                                  submitterName: currentAccount.displayName,
+                                  submitterEmail: currentAccount.email,
+                                  receipt: rec,
+                                  createdAt: nowIso,
+                                  updatedAt: nowIso,
+                                },
+                                ...prev.claims,
+                              ],
+                              audit: [
+                                {
+                                  id: `aud-${crypto.randomUUID()}`,
+                                  scope: "event",
+                                  groupId: activeGroup.id,
+                                  eventId: activeEvent.id,
+                                  claimId: newClaimId,
+                                  action: "Claim submitted",
+                                  reason: `${title} (${money(amountPaise)})${rec ? ` · SHA-256 ${rec.sha256.slice(0, 12)}…` : ""}`,
+                                  actor: currentAccount.email,
+                                  actorRole: currentAccount.role,
+                                  timestamp: nowIso,
+                                },
+                                ...prev.audit,
+                              ],
+                            }),
+                            "Claim submitted! Switch to Main Treasurer or Sub-Treasurer above to test Review Desk.",
+                          );
                           form.reset();
                           setSubmitFile(null);
                           setClaimRupeesInput("");
-                          say("Claim submitted and saved.");
-                          navigateSection("claims");
+                          navigateSection("ledger");
                         } catch (err) {
-                          const baseMsg = (err as Error).message;
-                          throw Error(
-                            /not saved/i.test(baseMsg)
-                              ? baseMsg
-                              : `${baseMsg} Your claim was not saved — check the form or receipt and try again.`,
-                          );
+                          setStatusMessage((err as Error).message);
                         }
-                      });
+                      })();
                     }}
                   >
-                    <h2>Submit a claim</h2>
                     <p className="guide-hint">
-                      Uploaded receipts go straight to private S3 and receive a
-                      server-side SHA-256 fingerprint. Our built-in Naive Bayes
-                      classifier ranks safety/essential needs ahead of optional
-                      items without using identity or timestamps.
+                      Every uploaded receipt gets a cryptographic <b>SHA-256</b>{" "}
+                      fingerprint in the browser so duplicate files uploaded
+                      under different names are immediately flagged inside the
+                      Review Desk.
                     </p>
                     <label>
-                      Description
+                      Expense description
                       <input
                         name="title"
                         required
                         maxLength={100}
-                        placeholder="e.g., Mandatory safety permit"
+                        placeholder="e.g., Mandatory safety barricade tape"
                       />
-                    </label>
-                    <label>
-                      Work purpose
-                      <input
-                        name="purpose"
-                        maxLength={500}
-                        placeholder="What depends on this expense?"
-                      />
-                    </label>
-                    <label>
-                      Needed by
-                      <input type="date" name="deadline" />
                     </label>
                     <label>
                       Amount (₹)
                       <input
                         name="amount"
-                        required
                         type="number"
-                        min=".01"
-                        max="9999999"
-                        step=".01"
+                        min="1"
+                        step="0.01"
+                        required
                         value={claimRupeesInput}
                         onChange={(e) => setClaimRupeesInput(e.target.value)}
+                        placeholder="2000"
                       />
                     </label>
                     <LiveAmountImpact
-                      allocatedPaise={ledger.budget.budgetPaise}
-                      availablePaise={ledger.budget.remainingPaise}
+                      allocatedPaise={activeEvent.budgetPaise}
+                      availablePaise={activeEvent.remainingPaise}
                       enteredRupees={Number(claimRupeesInput)}
                       mode="claim"
                     />
+                    <label>
+                      Category
+                      <select name="category">
+                        <option>Supplies</option>
+                        <option>Venue</option>
+                        <option>Travel</option>
+                        <option>Food</option>
+                        <option>Other</option>
+                      </select>
+                    </label>
+                    <label>
+                      Purpose
+                      <input
+                        name="purpose"
+                        maxLength={500}
+                        placeholder="What event deliverable relies on this expense?"
+                      />
+                    </label>
+                    <label>
+                      Needed by
+                      <input name="deadline" type="date" />
+                    </label>
                     <ReceiptFileField
-                      label="Fictional receipt (optional)"
+                      label="Receipt file (optional)"
                       inputName="receipt"
-                      disabled={busy}
                       contextLabel="claim"
                       file={submitFile}
                       onChange={setSubmitFile}
                     />
-                    <button disabled={busy}>Submit claim</button>
+                    <button type="submit" style={{ marginTop: 10 }}>
+                      Submit claim
+                    </button>
                   </form>
                 </section>
               )}
-              {section === "claims" && (
-                <section className="section-page" key="claims">
-                  <h2>Claims</h2>
-                  {!ledger.claims.length && <p>No claims yet.</p>}
-                {ledger.claims.map((c) => (
-                  <article className="entry" key={c.id}>
-                    <div>
-                      <b>{c.title}</b>
-                      <p>
-                        <span
-                          className={
-                            c.status === "Approved"
-                              ? "approved"
-                              : c.status === "Rejected"
-                                ? "rejected"
-                                : "pending"
-                          }
-                        >
-                          {c.status}
-                        </span>{" "}
-                        · {money(c.amountPaise)}
-                      </p>
+
+            {/* SECTION 7: TREASURER REVIEW DESK */}
+            {section === "review" && activeGroup && canManageActiveGroup && (
+              <section
+                className="review-desk section-page"
+                aria-label="Treasurer Review Desk"
+              >
+                {!reviewPreview ? (
+                  <>
+                    <div className="section-page-head">
+                      <h2>
+                        {activeEvent?.name || activeGroup.name} · Review Desk
+                      </h2>
+                      <button
+                        type="button"
+                        className="ghost-btn"
+                        onClick={() => navigateSection("ledger")}
+                      >
+                        Back to ledger
+                      </button>
                     </div>
-                    {ledger.role !== "Member" && (
+                    <p className="guide-hint">
+                      Select any claim below to inspect its private receipt,
+                      SHA-256 exact-match scan, and live per-claim budget impact:
+                    </p>
+                    <div className="claim-list">
+                      {sandbox.claims
+                        .filter((c) =>
+                          activeEvent
+                            ? c.eventId === activeEvent.id
+                            : c.groupId === activeGroup.id,
+                        )
+                        .map((c) => (
+                          <article className="entry" key={c.id}>
+                            <div>
+                              <b>{c.title}</b>
+                              <p>
+                                {c.status} · {money(c.amountPaise)}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setReviewClaimId(c.id)}
+                            >
+                              Open Review Desk
+                            </button>
+                          </article>
+                        ))}
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="tools">
+                      <div>
+                        <small>TREASURER REVIEW DESK</small>
+                        <h2>{reviewPreview.claim.title}</h2>
+                        <p>
+                          <span
+                            className={
+                              reviewPreview.claim.status === "Approved"
+                                ? "approved"
+                                : reviewPreview.claim.status === "Rejected"
+                                  ? "rejected"
+                                  : "pending"
+                            }
+                          >
+                            {reviewPreview.claim.status}
+                          </span>{" "}
+                          · <b>{money(reviewPreview.claim.amountPaise)}</b> ·{" "}
+                          {reviewPreview.claim.category}
+                          {reviewPreview.claim.deadline
+                            ? ` · Due ${reviewPreview.claim.deadline}`
+                            : ""}
+                        </p>
+                        {reviewPreview.claim.purpose && (
+                          <p style={{ marginTop: 4 }}>
+                            {reviewPreview.claim.purpose}
+                          </p>
+                        )}
+                      </div>
                       <button
-                        disabled={busy}
-                        onClick={() =>
-                          run(async () => {
-                            await loadLiveDesk(event, c.id);
-                            navigateSection("review");
-                          })
-                        }
-                      >
-                        Open Review Desk
-                      </button>
-                    )}
-                    {c.receiptKey && (
-                      <button
-                        disabled={busy}
-                        onClick={() =>
-                          run(async () => {
-                            const file = (await request(
-                              "/claims/" + c.id + "/receipt",
-                            )) as Receipt;
-                            downloadBlob(
-                              receiptBlob(file),
-                              file.name || "demo-receipt",
-                            );
-                          })
-                        }
-                      >
-                        Download receipt
-                      </button>
-                    )}
-                    {c.purpose && <p>{c.purpose}</p>}
-                    {c.reason && (
-                      <p>
-                        <b>Review note</b> · {c.reason}
-                      </p>
-                    )}
-                    {((ledger.role !== "Member" && c.status === "Pending") ||
-                      (ledger.role === "Member" &&
-                        c.status === "Clarification requested")) && (
-                      <form
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          const f = new FormData(e.currentTarget);
-                          const op = (
-                            e.nativeEvent as SubmitEvent
-                          ).submitter?.getAttribute("value");
-                          if (op)
-                            void (async () => {
-                              try {
-                                const extraReceipt =
-                                  op === "reply"
-                                    ? await encodeValidatedReceipt(
-                                        replyFiles[c.id] || null,
-                                        "clarification reply",
-                                      )
-                                    : {};
-                                await mutate("/claims/" + c.id + "/" + op, {
-                                  reason: f.get("reason"),
-                                  ...extraReceipt,
-                                });
-                                if (op === "reply") {
-                                  setReplyFiles((prev) => ({
-                                    ...prev,
-                                    [c.id]: null,
-                                  }));
-                                }
-                              } catch (err) {
-                                const baseMsg = (err as Error).message;
-                                say(
-                                  /not saved/i.test(baseMsg)
-                                    ? baseMsg
-                                    : `${baseMsg} Your clarification reply was not saved — fix or remove the attachment and try again.`,
-                                );
-                              }
-                            })();
+                        type="button"
+                        className="ghost-btn"
+                        onClick={() => {
+                          setReviewClaimId("");
+                          navigateSection("ledger");
                         }}
                       >
-                        <label>
-                          {ledger.role === "Member"
-                            ? "Your clarification"
-                            : "Decision reason"}
-                          <input name="reason" required maxLength={500} />
-                        </label>
-                        {ledger.role === "Member" ? (
+                        Back to ledger
+                      </button>
+                    </div>
+
+                    <div className="review-summary-box">
+                      <dl className="desk-stats">
+                        {[
+                          ["Allocated", reviewPreview.allocatedPaise],
+                          ["Approved", reviewPreview.approvedPaise],
+                          ["Pending", reviewPreview.pendingPaise],
+                          ["Available", reviewPreview.availablePaise],
+                          ["Other pending", reviewPreview.otherPendingPaise],
+                        ].map(([label, val]) => (
+                          <div key={String(label)}>
+                            <dt>{label}</dt>
+                            <dd>
+                              <AnimatedMoney paise={Number(val)} />
+                            </dd>
+                          </div>
+                        ))}
+                      </dl>
+                      <BudgetProgressBar
+                        allocatedPaise={reviewPreview.allocatedPaise}
+                        approvedPaise={reviewPreview.approvedPaise}
+                        pendingPaise={reviewPreview.pendingPaise}
+                        candidatePaise={
+                          reviewPreview.claim.status === "Pending"
+                            ? reviewPreview.claim.amountPaise
+                            : 0
+                        }
+                        label="Per-claim budget impact preview"
+                      />
+                      {reviewPreview.projectedPaise !== null && (
+                        <p
+                          className={
+                            reviewPreview.projectedPaise < 0
+                              ? "desk-warning"
+                              : "desk-estimate"
+                          }
+                        >
+                          {money(reviewPreview.availablePaise)} available.{" "}
+                          {reviewPreview.projectedPaise < 0
+                            ? `Approving this ${money(reviewPreview.claim.amountPaise)} claim would exceed the budget by ${money(-reviewPreview.projectedPaise)} and is blocked.`
+                            : `Approving this ${money(reviewPreview.claim.amountPaise)} claim would leave ${money(reviewPreview.projectedPaise)}.`}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="accessLayout">
+                      <article>
+                        <h3>Receipt evidence</h3>
+                        {!reviewPreview.claim.receipt ? (
+                          <p>No receipt attached to this claim.</p>
+                        ) : (
                           <>
-                            <ReceiptFileField
-                              label="Corrected receipt (optional)"
-                              inputName="file"
-                              disabled={busy}
-                              contextLabel="clarification reply"
-                              file={replyFiles[c.id] || null}
-                              onChange={(nextFile) =>
-                                setReplyFiles((prev) => ({
-                                  ...prev,
-                                  [c.id]: nextFile,
-                                }))
+                            {receiptPreviewUrl ? (
+                              reviewPreview.claim.receipt.type ===
+                              "application/pdf" ? (
+                                <iframe
+                                  className="desk-receipt"
+                                  src={receiptPreviewUrl}
+                                  title="Receipt preview"
+                                  sandbox=""
+                                />
+                              ) : (
+                                <img
+                                  className="desk-receipt"
+                                  src={receiptPreviewUrl}
+                                  alt="Receipt preview"
+                                />
+                              )
+                            ) : (
+                              <pre className="desk-text-preview">
+                                {(() => {
+                                  try {
+                                    return atob(
+                                      reviewPreview.claim.receipt.dataBase64,
+                                    ).slice(0, 2000);
+                                  } catch {
+                                    return reviewPreview.claim.receipt.name;
+                                  }
+                                })()}
+                              </pre>
+                            )}
+                            <p style={{ fontSize: 12, color: "#8ab8a3" }}>
+                              SHA-256:{" "}
+                              <code>
+                                {reviewPreview.claim.receipt.sha256.slice(
+                                  0,
+                                  16,
+                                )}
+                                …
+                              </code>
+                            </p>
+                            <button
+                              type="button"
+                              className="ghost-btn"
+                              onClick={() =>
+                                downloadBlob(
+                                  receiptBlob(reviewPreview.claim.receipt!),
+                                  reviewPreview.claim.receipt!.name,
+                                )
                               }
-                            />
-                            <button value="reply" disabled={busy}>
-                              Send clarification
+                            >
+                              Download receipt
                             </button>
                           </>
-                        ) : (
-                          <div className="tools">
-                            {ledger.role === "Treasurer" && (
-                              <button
-                                value="approve"
-                                disabled={
-                                  busy ||
-                                  ledger.ranking.find((r) => r.fund)?.id !==
-                                    c.id
-                                }
-                              >
-                                Approve funding
-                              </button>
-                            )}
-                            <button value="clarify" disabled={busy}>
-                              Request clarification
-                            </button>
-                            <button value="reject" disabled={busy}>
-                              Reject
-                            </button>
-                          </div>
                         )}
-                      </form>
+                      </article>
+
+                      <article>
+                        <h3>Exact file match scan</h3>
+                        {!reviewPreview.claim.receipt ? (
+                          <p>No receipt to compare.</p>
+                        ) : !reviewPreview.matches.length ? (
+                          <p className="desk-estimate">
+                            No exact SHA-256 file match found inside{" "}
+                            <b>{activeGroup.name}</b>.
+                          </p>
+                        ) : (
+                          <>
+                            <p className="desk-warning">
+                              Exact file match — these receipt bytes match
+                              another claim inside <b>{activeGroup.name}</b>{" "}
+                              even if renamed:
+                            </p>
+                            <ul>
+                              {reviewPreview.matches.map((m) => (
+                                <li
+                                  key={m.claimId}
+                                  style={{ marginBottom: 8 }}
+                                >
+                                  <button
+                                    type="button"
+                                    className="ghost-btn"
+                                    onClick={() => setReviewClaimId(m.claimId)}
+                                  >
+                                    Open {m.title}
+                                  </button>{" "}
+                                  ({m.eventName})
+                                </li>
+                              ))}
+                            </ul>
+                          </>
+                        )}
+
+                        {!activeGroup.archived &&
+                          reviewPreview.claim.status === "Pending" && (
+                            <form
+                              key={`${reviewPreview.claim.id}-${reviewPreview.event.version}`}
+                              style={{
+                                border: 0,
+                                padding: "12px 0 0",
+                                margin: 0,
+                                background: "transparent",
+                                boxShadow: "none",
+                              }}
+                              onSubmit={(e) => {
+                                e.preventDefault();
+                                const f = new FormData(e.currentTarget);
+                                const op = (
+                                  e.nativeEvent as SubmitEvent
+                                ).submitter?.getAttribute("value") as
+                                  | "approve"
+                                  | "clarify"
+                                  | "reject"
+                                  | null;
+                                if (!op) return;
+                                try {
+                                  decideClaimAction(
+                                    reviewPreview.claim.id,
+                                    op,
+                                    String(f.get("reason") || ""),
+                                    f.get("acknowledge") === "on",
+                                  );
+                                } catch (err) {
+                                  setStatusMessage((err as Error).message);
+                                }
+                              }}
+                            >
+                              <label>
+                                Decision reason
+                                <input
+                                  name="reason"
+                                  required
+                                  maxLength={500}
+                                  placeholder="Explain approval, clarification requested, or rejection"
+                                />
+                              </label>
+                              {reviewPreview.matches.length > 0 &&
+                                reviewPreview.eligible && (
+                                  <label className="desk-check">
+                                    <input type="checkbox" name="acknowledge" />
+                                    I inspected the exact file match and accept
+                                    approving with the documented reason above.
+                                  </label>
+                                )}
+                              {!reviewPreview.eligible &&
+                                reviewPreview.blockingClaim &&
+                                reviewPreview.claim.amountPaise <=
+                                  reviewPreview.availablePaise && (
+                                  <p className="desk-warning">
+                                    Higher-priority claim{" "}
+                                    <b>{reviewPreview.blockingClaim.title}</b>{" "}
+                                    must be reviewed before approving this
+                                    claim.
+                                  </p>
+                                )}
+                              <div className="claim-actions">
+                                <button
+                                  type="submit"
+                                  value="approve"
+                                  disabled={
+                                    !reviewPreview.eligible ||
+                                    reviewPreview.claim.amountPaise >
+                                      reviewPreview.availablePaise
+                                  }
+                                >
+                                  Approve funding
+                                </button>
+                                <button
+                                  type="submit"
+                                  value="clarify"
+                                  className="ghost-btn"
+                                >
+                                  Request clarification
+                                </button>
+                                <button
+                                  type="submit"
+                                  value="reject"
+                                  className="danger-btn"
+                                >
+                                  Reject
+                                </button>
+                              </div>
+                            </form>
+                          )}
+                      </article>
+                    </div>
+
+                    <h3 style={{ marginTop: 18 }}>Claim audit timeline</h3>
+                    {!reviewPreview.audit.length ? (
+                      <p>No claim audit records yet.</p>
+                    ) : (
+                      <ul className="audit-timeline">
+                        {reviewPreview.audit.map((a) => (
+                          <li className="audit-row" key={a.id}>
+                            <span
+                              className={
+                                "audit-action-badge " +
+                                (/Reject/i.test(a.action)
+                                  ? "is-reject"
+                                  : /Clarif/i.test(a.action)
+                                    ? "is-clarify"
+                                    : "")
+                              }
+                            >
+                              {a.action}
+                            </span>
+                            <div className="audit-body">
+                              <b>{a.reason}</b>
+                              <p>
+                                Recorded by {a.actor} ({a.actorRole})
+                                {a.acknowledgedDuplicate
+                                  ? " · Exact match acknowledged"
+                                  : ""}
+                              </p>
+                            </div>
+                            <time className="audit-time">
+                              {new Date(a.timestamp).toLocaleString()}
+                            </time>
+                          </li>
+                        ))}
+                      </ul>
                     )}
-                  </article>
-                ))}
+                  </>
+                )}
               </section>
-              )}
-              {section === "history" && (
-                <section className="section-page" key="history">
-                  <h2>Decision history</h2>
-                  <p className="guide-hint">
-                    Every creation, budget edit, approval, clarification,
-                    duplicate acknowledgement, and rejection writes an append-only
-                    AUDIT# record inside the same DynamoDB transaction.
-                  </p>
-                  {ledger.audit.length === 0
-                    ? "No decisions recorded."
-                    : ledger.audit.map((a) => (
-                        <p key={a.SK}>
-                          {ledger.claims.find((c) => c.id === a.claimId)?.title} ·{" "}
-                          {a.action} · {a.reason}{" "}
-                          {new Date(a.timestamp).toLocaleString()} · Recorded by{" "}
-                          {a.approver}
-                        </p>
-                      ))}
-                </section>
-              )}
-            </>
-          )}
-        </>
-      )}
-    </main>
-    <HowItWorksModal open={howOpen} onClose={() => setHowOpen(false)} />
-    <ActionNotificationsPopup
-      open={notifOpen}
-      onClose={() => setNotifOpen(false)}
-      title={
-        ledger
-          ? `${ledger.budget.name} · Notifications & Actions`
-          : "Event Notifications"
-      }
-      subtitle="Pending claim reviews, funding warnings, clarification requests, and decision updates appear here with direct action buttons."
-      items={eventNotifications}
-      busy={busy}
-    />
+            )}
+
+            {/* SECTION 8: DECISION HISTORY */}
+            {section === "history" && (
+              <section className="section-page" key="history">
+                <div className="section-page-head">
+                  <h2>Immutable decision history</h2>
+                  <button
+                    type="button"
+                    className="ghost-btn"
+                    onClick={() => navigateSection("groups")}
+                  >
+                    Back to groups
+                  </button>
+                </div>
+                <p className="guide-hint">
+                  Every group creation, membership approval, budget update,
+                  duplicate acknowledgement, clarification, and claim decision is
+                  logged in append-only order with actor and timestamp.
+                </p>
+                {!sandbox.audit.length ? (
+                  <p>No audit records yet.</p>
+                ) : (
+                  <ul className="audit-timeline">
+                    {sandbox.audit.map((a) => (
+                      <li className="audit-row" key={a.id}>
+                        <span
+                          className={
+                            "audit-action-badge " +
+                            (/reject|declin|remov|delet/i.test(a.action)
+                              ? "is-reject"
+                              : /clarif|archiv/i.test(a.action)
+                                ? "is-clarify"
+                                : "")
+                          }
+                        >
+                          {a.action}
+                        </span>
+                        <div className="audit-body">
+                          <b>{a.reason}</b>
+                          <p>
+                            Actor: {a.actor} ({a.actorRole})
+                            {a.affected ? ` · Target: ${a.affected}` : ""}
+                            {a.acknowledgedDuplicate
+                              ? " · Exact file match acknowledged"
+                              : ""}
+                          </p>
+                        </div>
+                        <time className="audit-time">
+                          {new Date(a.timestamp).toLocaleString()}
+                        </time>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            )}
+          </>
+        )}
+      </main>
+
+      <HowItWorksModal open={howOpen} onClose={() => setHowOpen(false)} />
+      <ActionNotificationsPopup
+        open={notifOpen}
+        onClose={() => setNotifOpen(false)}
+        title={
+          currentAccount
+            ? `${currentAccount.role} · Notifications & Actions`
+            : "Notifications"
+        }
+        subtitle="Act directly on pending Sub-Treasurer applications, group joins, claim approvals/clarifications/rejections, and alerts without leaving this popup."
+        items={notifications}
+        onRefresh={() => {
+          setSandbox(loadSandboxState());
+          setStatusMessage("Refreshed live sandbox notifications.");
+        }}
+        onDismissAll={
+          personalNotices.length > 0
+            ? () =>
+                commitSandbox(
+                  (prev) => ({
+                    ...prev,
+                    notices: prev.notices.filter(
+                      (n) => n.targetSub !== currentAccount?.sub,
+                    ),
+                  }),
+                  "Personal notices dismissed.",
+                )
+            : undefined
+        }
+      />
     </>
   );
 }

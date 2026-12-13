@@ -1,12 +1,21 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, Bell, CheckCircle2, Clock, Sparkles, X } from "lucide-react";
+import {
+  AlertTriangle,
+  Bell,
+  CheckCircle2,
+  Clock,
+  RefreshCw,
+  Sparkles,
+  X,
+} from "lucide-react";
 
 export type NotificationAction = {
   label: string;
   variant?: "primary" | "secondary" | "danger";
   disabled?: boolean;
+  requireNote?: boolean;
   onClick: (noteValue?: string) => void | Promise<void>;
 };
 
@@ -17,6 +26,8 @@ export type ActionNotificationItem = {
   title: string;
   detail: string;
   timestamp?: string;
+  metaChips?: string[];
+  noteLabel?: string;
   notePlaceholder?: string;
   actions: NotificationAction[];
 };
@@ -29,6 +40,7 @@ type ActionNotificationsPopupProps = {
   items: ActionNotificationItem[];
   busy?: boolean;
   onDismissAll?: () => void;
+  onRefresh?: () => void;
 };
 
 export function ActionNotificationsPopup({
@@ -39,10 +51,17 @@ export function ActionNotificationsPopup({
   items,
   busy = false,
   onDismissAll,
+  onRefresh,
 }: ActionNotificationsPopupProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const closeBtnRef = useRef<HTMLButtonElement>(null);
+  const inputRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const [notes, setNotes] = useState<Record<string, string>>({});
+  const [itemErrors, setItemErrors] = useState<Record<string, string>>({});
+  const [activeActionKey, setActiveActionKey] = useState("");
+  const [filter, setFilter] = useState<"all" | "action" | "urgent" | "updates">(
+    "all",
+  );
 
   useEffect(() => {
     if (!open) return;
@@ -83,12 +102,60 @@ export function ActionNotificationsPopup({
 
   if (!open) return null;
 
+  const counts = {
+    all: items.length,
+    urgent: items.filter((i) => i.severity === "urgent").length,
+    action: items.filter((i) => i.severity === "action").length,
+    updates: items.filter(
+      (i) => i.severity === "info" || i.severity === "success",
+    ).length,
+  };
+  const visibleItems = items.filter((item) => {
+    if (filter === "all") return true;
+    if (filter === "updates")
+      return item.severity === "info" || item.severity === "success";
+    return item.severity === filter;
+  });
+  const activeFilterCount = [counts.urgent, counts.action, counts.updates].filter(
+    (c) => c > 0,
+  ).length;
+
   const iconFor = (severity: ActionNotificationItem["severity"]) => {
     if (severity === "urgent") return <AlertTriangle size={14} aria-hidden="true" />;
     if (severity === "success") return <CheckCircle2 size={14} aria-hidden="true" />;
     if (severity === "action") return <Clock size={14} aria-hidden="true" />;
     return <Sparkles size={14} aria-hidden="true" />;
   };
+
+  async function triggerAction(item: ActionNotificationItem, act: NotificationAction) {
+    const trimmed = (notes[item.id] ?? "").trim();
+    if (act.requireNote && !trimmed) {
+      setItemErrors((prev) => ({
+        ...prev,
+        [item.id]: `Please enter a brief note above before choosing "${act.label}".`,
+      }));
+      inputRefs.current[item.id]?.focus();
+      return;
+    }
+    setItemErrors((prev) => {
+      if (!prev[item.id]) return prev;
+      const copy = { ...prev };
+      delete copy[item.id];
+      return copy;
+    });
+    const key = `${item.id}::${act.label}`;
+    setActiveActionKey(key);
+    try {
+      await act.onClick(trimmed);
+    } catch (err) {
+      setItemErrors((prev) => ({
+        ...prev,
+        [item.id]: (err as Error).message || "Unable to complete action.",
+      }));
+    } finally {
+      setActiveActionKey("");
+    }
+  }
 
   return (
     <div
@@ -114,34 +181,99 @@ export function ActionNotificationsPopup({
             </small>
             <h2 id="notif-modal-title">{title}</h2>
           </div>
-          <button
-            ref={closeBtnRef}
-            type="button"
-            className="how-modal-close"
-            onClick={onClose}
-            aria-label="Close Notifications popup"
-          >
-            <X size={18} />
-            Close
-          </button>
+          <div className="notif-head-actions">
+            {onRefresh && (
+              <button
+                type="button"
+                className="notif-btn notif-btn-secondary"
+                disabled={busy || Boolean(activeActionKey)}
+                onClick={onRefresh}
+                aria-label="Refresh notifications"
+              >
+                <RefreshCw size={15} />
+                Refresh
+              </button>
+            )}
+            <button
+              ref={closeBtnRef}
+              type="button"
+              className="how-modal-close"
+              onClick={onClose}
+              aria-label="Close Notifications popup"
+            >
+              <X size={18} />
+              Close
+            </button>
+          </div>
         </div>
 
         <p className="how-modal-lead">{subtitle}</p>
+
+        {activeFilterCount > 1 && (
+          <div className="notif-filter-bar" role="tablist" aria-label="Filter notifications">
+            {(
+              [
+                ["all", `All (${counts.all})`],
+                ...(counts.urgent > 0
+                  ? ([["urgent", `Urgent (${counts.urgent})`]] as const)
+                  : []),
+                ...(counts.action > 0
+                  ? ([["action", `Action needed (${counts.action})`]] as const)
+                  : []),
+                ...(counts.updates > 0
+                  ? ([["updates", `Updates (${counts.updates})`]] as const)
+                  : []),
+              ] as ReadonlyArray<
+                readonly ["all" | "urgent" | "action" | "updates", string]
+              >
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={filter === key}
+                className={`notif-filter-pill ${filter === key ? "is-active" : ""}`}
+                onClick={() => setFilter(key)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
 
         {items.length === 0 ? (
           <div className="notif-empty">
             <CheckCircle2 size={24} aria-hidden="true" />
             <p>All caught up! No pending notifications or actions require your attention right now.</p>
           </div>
+        ) : visibleItems.length === 0 ? (
+          <div className="notif-empty">
+            <CheckCircle2 size={22} aria-hidden="true" />
+            <p>No items match this filter.</p>
+            <button
+              type="button"
+              className="notif-btn notif-btn-secondary"
+              onClick={() => setFilter("all")}
+            >
+              Show all notifications
+            </button>
+          </div>
         ) : (
           <div className="notif-list">
-            {items.map((item) => (
+            {visibleItems.map((item) => (
               <article key={item.id} className={`notif-item is-${item.severity}`}>
                 <div className="notif-item-top">
-                  <span className={`notif-badge is-${item.severity}`}>
-                    {iconFor(item.severity)}
-                    {item.badge}
-                  </span>
+                  <div className="notif-item-badges">
+                    <span className={`notif-badge is-${item.severity}`}>
+                      {iconFor(item.severity)}
+                      {item.badge}
+                    </span>
+                    {item.metaChips?.map((chip) => (
+                      <span key={chip} className="notif-meta-chip">
+                        {chip}
+                      </span>
+                    ))}
+                  </div>
                   {item.timestamp && (
                     <time className="notif-time">
                       {new Date(item.timestamp).toLocaleString()}
@@ -152,44 +284,61 @@ export function ActionNotificationsPopup({
                 <p>{item.detail}</p>
                 {item.notePlaceholder && (
                   <label className="notif-note-label">
-                    Note / Reason (optional)
+                    {item.noteLabel || "Decision note / remark"}
                     <input
+                      ref={(el) => {
+                        inputRefs.current[item.id] = el;
+                      }}
                       type="text"
                       maxLength={500}
                       placeholder={item.notePlaceholder}
                       value={notes[item.id] ?? ""}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        const val = e.target.value;
                         setNotes((prev) => ({
                           ...prev,
-                          [item.id]: e.target.value,
-                        }))
-                      }
+                          [item.id]: val,
+                        }));
+                        if (val.trim()) {
+                          setItemErrors((prev) => {
+                            if (!prev[item.id]) return prev;
+                            const copy = { ...prev };
+                            delete copy[item.id];
+                            return copy;
+                          });
+                        }
+                      }}
                     />
                   </label>
                 )}
-                <div className="tools notif-actions">
-                  {item.actions.map((act) => (
-                    <button
-                      key={act.label}
-                      type="button"
-                      disabled={busy || act.disabled}
-                      className={
-                        act.variant === "danger"
-                          ? "notif-btn-danger"
-                          : act.variant === "secondary"
-                            ? "secondary-btn"
-                            : undefined
-                      }
-                      style={
-                        act.variant === "secondary"
-                          ? { width: "auto", marginBottom: 0 }
-                          : undefined
-                      }
-                      onClick={() => void act.onClick(notes[item.id])}
-                    >
-                      {act.label}
-                    </button>
-                  ))}
+                {itemErrors[item.id] && (
+                  <p className="notif-item-error" role="alert">
+                    {itemErrors[item.id]}
+                  </p>
+                )}
+                <div className="notif-actions">
+                  {item.actions.map((act) => {
+                    const key = `${item.id}::${act.label}`;
+                    const isWorking = activeActionKey === key;
+                    return (
+                      <button
+                        key={act.label}
+                        type="button"
+                        disabled={busy || Boolean(activeActionKey) || act.disabled}
+                        className={
+                          "notif-btn " +
+                          (act.variant === "danger"
+                            ? "notif-btn-danger"
+                            : act.variant === "secondary"
+                              ? "notif-btn-secondary"
+                              : "notif-btn-primary")
+                        }
+                        onClick={() => void triggerAction(item, act)}
+                      >
+                        {isWorking ? "Working…" : act.label}
+                      </button>
+                    );
+                  })}
                 </div>
               </article>
             ))}
@@ -200,9 +349,8 @@ export function ActionNotificationsPopup({
           {onDismissAll && items.length > 0 ? (
             <button
               type="button"
-              className="secondary-btn"
-              style={{ width: "auto", marginBottom: 0 }}
-              disabled={busy}
+              className="notif-btn notif-btn-secondary"
+              disabled={busy || Boolean(activeActionKey)}
               onClick={onDismissAll}
             >
               Acknowledge notices
