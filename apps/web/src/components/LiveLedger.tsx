@@ -346,10 +346,15 @@ export default function LiveLedger() {
           </i>
           Club Treasury
         </div>
-        <span>
+        <span className="mast-links">
+          <a href="#how-it-works">How it works</a>
           {process.env.NEXT_PUBLIC_COMMUNITY_CLIENT_ID ? (
             <a href="/community/">Community workspace</a>
-          ) : (<>CodeQuest <em>/</em> AWS GLITCH</>)}
+          ) : (
+            <>
+              CodeQuest <em>/</em> AWS GLITCH
+            </>
+          )}
         </span>
       </header>
       {!event ? (
@@ -471,7 +476,7 @@ export default function LiveLedger() {
               Enter your demo username and the single public judge password to
               test the live AWS ledger across roles.
             </p>
-            <div className="tools">
+            <div className="role-pills">
               {[
                 ["treasurer", "Treasurer"],
                 ["member", "Member"],
@@ -481,6 +486,7 @@ export default function LiveLedger() {
                 <button
                   key={id}
                   type="button"
+                  className={usernameInput === id ? "is-active" : undefined}
                   onClick={() => {
                     setUsernameInput(id);
                     say("");
@@ -490,6 +496,13 @@ export default function LiveLedger() {
                 </button>
               ))}
             </div>
+            <p className="guide-hint">
+              {usernameInput === "treasurer"
+                ? "Treasurer: creates events, assigns member/reviewer access, adjusts budgets, opens the Review Desk for final approvals, and exports Closeout CSV."
+                : usernameInput === "member"
+                  ? "Member: submits claims with optional private S3 receipts, tracks status, and replies to clarification requests."
+                  : "Approver: opens the Review Desk, inspects receipts and exact-match warnings, and requests clarification or rejects claims (cannot finalize funding)."}
+            </p>
             <label htmlFor="demo-username">
               Username
               <input
@@ -562,6 +575,16 @@ export default function LiveLedger() {
           <section className="ledgerTitle">
             <small>EVENT WORKSPACE</small>
             <h1>Reimbursement ledger</h1>
+            <p className="guide-hint">
+              Signed in via Amazon Cognito as{" "}
+              <b>{groups.join(" / ") || "User"}</b>.{" "}
+              {ledger?.role === "Treasurer"
+                ? "You can manage event access, adjust budgets, open the Review Desk to finalize approvals, and download the approved Closeout CSV."
+                : ledger?.role === "Approver"
+                  ? "You can open the Review Desk to inspect receipts, exact-match warnings, and request clarification or reject claims. Only Treasurer can finalize funding."
+                  : "You can submit claims with private receipts and respond to clarification requests. Your claims stay private from other unassigned members."}{" "}
+              <a href="#how-it-works">Read full architecture guide ↓</a>
+            </p>
           </section>
           <div className="tools">
             <b>{groups.join(" / ")}</b>
@@ -674,8 +697,18 @@ export default function LiveLedger() {
               {ledger.role === "Treasurer" && (
                 <section key={event}>
                   <h2>Treasurer controls</h2>
+                  <p className="guide-hint">
+                    Every budget update, access change, and approval increments
+                    the event&apos;s optimistic lock version in DynamoDB. Cuts
+                    below already-approved spending are rejected.
+                  </p>
                   <details>
                     <summary>Manage assigned accounts</summary>
+                    <p className="guide-hint">
+                      Both Cognito group membership and explicit event
+                      assignment here must match before any member or reviewer
+                      can view this event or its receipts.
+                    </p>
                     <form
                       key={ledger.budget.version}
                       onSubmit={(e) => {
@@ -767,6 +800,12 @@ export default function LiveLedger() {
                       Export approved expenses CSV
                     </button>
                   </div>
+                  <p className="guide-hint">
+                    Exports strictly <b>Approved</b> expenses with amount,
+                    reviewer, and UTC decision timestamp—omitting private S3
+                    receipt keys and bank details, and neutralizing spreadsheet
+                    formulas.
+                  </p>
                 </section>
               )}
               {desk && ledger.role !== "Member" && (
@@ -775,6 +814,14 @@ export default function LiveLedger() {
                   id="live-review-desk"
                   aria-label="Treasurer Review Desk"
                 >
+                  <p className="guide-hint">
+                    <b>How the Review Desk works:</b> Amounts are calculated
+                    server-side in integer paise (counting this claim once).
+                    Receipts are fingerprinted with SHA-256 on upload so exact
+                    file duplicates are flagged even when renamed. Approval
+                    runs an atomic DynamoDB transaction checking version,
+                    pending status, and remaining budget together.
+                  </p>
                   <div className="tools">
                     <div>
                       <small>TREASURER REVIEW DESK</small>
@@ -1023,6 +1070,12 @@ export default function LiveLedger() {
                   }}
                 >
                   <h2>Submit a claim</h2>
+                  <p className="guide-hint">
+                    Uploaded receipts go straight to private S3 and receive a
+                    server-side SHA-256 fingerprint. Our built-in Naive Bayes
+                    classifier ranks safety/essential needs ahead of optional
+                    items without using identity or timestamps.
+                  </p>
                   <label>
                     Description
                     <input name="title" required maxLength={100} />
@@ -1182,6 +1235,11 @@ export default function LiveLedger() {
               </section>
               <section>
                 <h2>Decision history</h2>
+                <p className="guide-hint">
+                  Every creation, budget edit, approval, clarification,
+                  duplicate acknowledgement, and rejection writes an append-only
+                  AUDIT# record inside the same DynamoDB transaction.
+                </p>
                 {ledger.audit.length === 0
                   ? "No decisions recorded."
                   : ledger.audit.map((a) => (
@@ -1198,6 +1256,164 @@ export default function LiveLedger() {
         </>
       )}
       {token && <p role="status">{busy ? "Loading ledger…" : msg}</p>}
+      <section
+        className="judge-guide"
+        id="how-it-works"
+        aria-label="How Club Treasury Works"
+      >
+        <small>JUDGE &amp; ARCHITECTURE GUIDE</small>
+        <h2>How Club Treasury works end to end</h2>
+        <p>
+          Club Treasury solves lost campus club receipts, opaque reimbursement
+          delays, and untracked event overspending using a serverless AWS
+          financial ledger—recording commitments without ever moving real money.
+        </p>
+
+        <div className="guide-grid">
+          <article>
+            <h3>
+              <span className="step-num">1</span>Role &amp; Access Isolation
+            </h3>
+            <p>
+              API Gateway validates Amazon Cognito JWTs on every route. Event
+              endpoints check both Cognito group role and explicit assignment
+              (or approved group membership in{" "}
+              <a href="/community/">/community/</a>). Unassigned accounts receive
+              HTTP <code>403</code> on ledgers, reviews, and receipts.
+            </p>
+          </article>
+          <article>
+            <h3>
+              <span className="step-num">2</span>Private S3 &amp; SHA-256 Match
+            </h3>
+            <p>
+              Uploaded receipt bytes (up to 1 MiB) are stored in a private
+              Sydney S3 bucket and hashed server-side with SHA-256. Re-uploading
+              the exact same file—even under a different filename—triggers an{" "}
+              <b>Exact file match</b> warning on the Review Desk. Replacing a
+              receipt during clarification clears stale fingerprints.
+            </p>
+          </article>
+          <article>
+            <h3>
+              <span className="step-num">3</span>Priority Ranking Classifier
+            </h3>
+            <p>
+              A lightweight multinomial Naive Bayes text classifier inside the
+              Lambda scores claim descriptions and urgency deadlines—ranking
+              mandatory safety/operational expenses ahead of optional souvenirs
+              without using member identities or submission timestamps.
+            </p>
+          </article>
+          <article>
+            <h3>
+              <span className="step-num">4</span>Review Desk &amp; Budget Math
+            </h3>
+            <p>
+              Treasurers inspect the private receipt preview, exact-match alert,
+              and integer-paise budget breakdown (Allocated, Approved, Pending,
+              Available, and Other pending—counting the selected claim once)
+              with the projected balance shown right beside <b>Approve</b>.
+            </p>
+          </article>
+          <article>
+            <h3>
+              <span className="step-num">5</span>Atomic Approvals &amp; CSV
+            </h3>
+            <p>
+              Approving runs a single DynamoDB{" "}
+              <code>TransactWriteItems</code> checking the event{" "}
+              <code>version</code>, claim <code>Pending</code> state, duplicate
+              acknowledgement, and <code>remainingPaise &gt;= amount</code>.
+              Concurrent approvals or tab retries fail safely with{" "}
+              <code>409</code> and auto-refresh. Treasurers export strictly
+              approved expenses via formula-safe <b>Closeout CSV</b>.
+            </p>
+          </article>
+          <article>
+            <h3>
+              <span className="step-num">6</span>Core Security Guardrails
+            </h3>
+            <p>
+              <b>Ledger-Only:</b> Zero Stripe/Razorpay/bank payout SDKs—funds
+              are never moved by the app. <b>Audit Trail:</b> Every action
+              writes an append-only <code>AUDIT#</code> item with actor, reason,
+              UTC timestamp, and duplicate acknowledgement metadata.
+            </p>
+          </article>
+        </div>
+
+        <div className="guide-table-wrap">
+          <table className="guide-table">
+            <thead>
+              <tr>
+                <th>Surface</th>
+                <th>How Judges Access It</th>
+                <th>What It Demonstrates</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>
+                  <b>Live Demo Ledger (/)</b>
+                </td>
+                <td>
+                  Enter username (<code>treasurer</code>, <code>member</code>,{" "}
+                  <code>reviewer-a</code>, or <code>reviewer-b</code>) + single
+                  public password <code>CodeQuest#2026</code>
+                </td>
+                <td>
+                  Real AWS Cognito + API Gateway + DynamoDB + S3 flow: create
+                  events, submit claims &amp; duplicate receipts, Review Desk
+                  budget preview, clarification replies, concurrent lock, and
+                  Closeout CSV.
+                </td>
+              </tr>
+              <tr>
+                <td>
+                  <b>Offline Simulation (/)</b>
+                </td>
+                <td>
+                  Click <b>Or open offline practice simulation</b> (no login)
+                </td>
+                <td>
+                  Browser-only ₹3,000 budget rehearsal showing safety permit
+                  priority and insufficient-funds blocking.
+                </td>
+              </tr>
+              <tr>
+                <td>
+                  <b>Community Workspace (/community/)</b>
+                </td>
+                <td>
+                  <a href="/community/">Open /community/</a> and click{" "}
+                  <b>Continue with Google</b> + SES OTP
+                </td>
+                <td>
+                  Federated Google OAuth, SES email OTP onboarding, Main
+                  Treasurer club oversight, Sub-Treasurer group creation, join
+                  &amp; transfer approvals, Review Desk, and Closeout CSV.
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <p className="guide-hint">
+          <b>2-Minute Judge Test Script:</b> (1) Sign in as{" "}
+          <code>treasurer</code> / <code>CodeQuest#2026</code>, open an event or
+          create one with ₹3,000 and assign <code>member</code> &amp;{" "}
+          <code>reviewer-a</code>. (2) Sign in as <code>member</code> and
+          submit two ₹2,000 claims (attach the same file twice under different
+          names to see duplicate detection). (3) Sign in as{" "}
+          <code>reviewer-a</code> or <code>treasurer</code>, open{" "}
+          <b>Review Desk</b> to inspect the exact-match warning and projected
+          ₹1,000 balance, test <b>Request clarification</b> or approve the
+          highest-ranked claim with acknowledgement. (4) Export{" "}
+          <b>approved expenses CSV</b> and confirm only the single approved
+          claim appears.
+        </p>
+      </section>
     </main>
   );
 }

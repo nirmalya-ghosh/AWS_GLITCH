@@ -1,4 +1,4 @@
-﻿/* Decorative layers stay outside the focus order and behind the workspace. */
+/* Decorative layers stay outside the focus order and behind the workspace. */
 body:has(.live) { background: #eaf1ed; }
 .live { position: relative; isolation: isolate; }
 .treasury-atmosphere {
@@ -124,3 +124,22 @@ body:has(.live) { background: #eaf1ed; }
 .desk-receipt{width:100%;max-height:320px;object-fit:contain;background:#e9f0eb;border:1px solid #bccfc2;border-radius:8px;margin-bottom:10px}
 iframe.desk-receipt{height:320px}
 .workspace .desk-check,.live .desk-check{display:flex;align-items:flex-start;gap:8px}
+.live .guide-hint{margin:6px 0 12px;padding:9px 12px;border-left:3px solid #247763;border-radius:6px;background:#f2f8f5;color:#2c4d41;font-size:13px;line-height:1.5}
+.live .role-pills{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 12px}
+.live .role-pills button{font-size:12px;padding:6px 10px;min-height:32px;background:#e5f1eb;color:#143d30;border:1px solid #b4ccc0}
+.live .role-pills button:hover,.live .role-pills button.is-active{background:#174f3f;color:#fff;border-color:#174f3f}
+.live .judge-guide{margin:34px 0 12px;padding:clamp(18px,3vw,32px);border:1px solid #b2c9bd;border-radius:22px;background:#f9fcfa;box-shadow:0 14px 36px #0d342612}
+.live .judge-guide h2{margin:6px 0 8px}
+.live .judge-guide>p{color:#476356;max-width:68ch}
+.live .guide-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr));gap:12px;margin:16px 0}
+.live .guide-grid article{margin:0;background:#fff;border:1px solid #cbdcd1;border-radius:14px;padding:16px}
+.live .guide-grid h3{font-size:16px;font-weight:700;margin:6px 0;color:#143d30}
+.live .guide-grid p,.live .guide-grid li{font-size:13.5px;color:#415b50;line-height:1.5}
+.live .step-num{display:inline-grid;place-items:center;width:24px;height:24px;border-radius:999px;background:#174f3f;color:#fff;font-size:12px;font-weight:700;margin-right:6px}
+.live .guide-table-wrap{overflow-x:auto;margin:14px 0;border:1px solid #cbdcd1;border-radius:12px;background:#fff}
+.live .guide-table{width:100%;border-collapse:collapse;font-size:13.5px;text-align:left}
+.live .guide-table th,.live .guide-table td{padding:10px 12px;border-bottom:1px solid #e3ece7;vertical-align:top}
+.live .guide-table th{background:#eff6f2;color:#174f3f;font-weight:700}
+.live .guide-table tr:last-child td{border-bottom:0}
+.live .mast-links{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.live .mast-links a{text-decoration:underline;color:#174f3f}
