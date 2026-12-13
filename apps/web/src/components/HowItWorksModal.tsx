@@ -112,9 +112,11 @@ export function HowItWorksModal({ open, onClose }: HowItWorksModalProps) {
               <span className="step-num">2</span>Private S3 &amp; SHA-256 Match
             </h3>
             <p>
-              Uploaded receipt bytes (up to 1 MiB) are stored in a private
-              Sydney S3 bucket and hashed server-side with SHA-256. Re-uploading
-              the exact same file—even under a different filename—triggers an{" "}
+              Uploaded receipt bytes (PDF, PNG, JPG/JPEG, or TXT up to 1 MB) are
+              stored in a private Sydney S3 bucket and hashed server-side with
+              SHA-256. Re-uploading the exact same file—such as{" "}
+              <code>safety-permit-receipt.pdf</code> renamed to{" "}
+              <code>safety-permit-copy.pdf</code>—triggers an{" "}
               <b>Exact file match</b> warning on the Review Desk. Replacing a
               receipt during clarification clears stale fingerprints.
             </p>
@@ -214,9 +216,11 @@ export function HowItWorksModal({ open, onClose }: HowItWorksModalProps) {
                   <b>Continue with Google</b> + Email OTP
                 </td>
                 <td>
-                  Federated Google OAuth, Gmail/SES email OTP onboarding, Main
-                  Treasurer club oversight, Sub-Treasurer group creation, join
-                  &amp; transfer approvals, Review Desk, and Closeout CSV.
+                  Federated Google OAuth, Gmail API (<code>gmail.send</code>)
+                  6-digit email OTP onboarding, Main Treasurer club oversight,
+                  Sub-Treasurer group creation, read-only group archival (with
+                  deletion reserved for empty groups), join &amp; transfer
+                  approvals, Review Desk, and Closeout CSV.
                 </td>
               </tr>
             </tbody>
@@ -224,18 +228,21 @@ export function HowItWorksModal({ open, onClose }: HowItWorksModalProps) {
         </div>
 
         <p className="guide-hint">
-          <b>2-Minute Judge Test Script:</b> (1) Sign in as{" "}
-          <code>treasurer</code> / <code>CodeQuest#2026</code>, open an event or
-          create one with ₹3,000 in <b>Treasurer Controls</b> and assign{" "}
-          <code>member</code> &amp; <code>reviewer-a</code>. (2) Sign in as{" "}
-          <code>member</code> and submit two ₹2,000 claims on the{" "}
-          <b>Submit Claim</b> page (attach the same file twice under different
-          names to test duplicate detection). (3) Sign in as{" "}
-          <code>reviewer-a</code> or <code>treasurer</code>, open{" "}
-          <b>Review Desk</b> from a claim to inspect the exact-match warning and
-          projected ₹1,000 balance, test <b>Request clarification</b> or approve
-          the highest-ranked claim with acknowledgement. (4) Export{" "}
-          <b>approved expenses CSV</b> from <b>Treasurer Controls</b> and
+          <b>2-Minute Judge Test Script:</b> (1) Open the pre-seeded{" "}
+          <b>Campus TechFest — Judge Demo</b> event (or switch to{" "}
+          <b>Campus TechFest — Fresh Replay</b> for a clean rerun), sign in as{" "}
+          <code>reviewer-a</code> or <code>treasurer</code> with{" "}
+          <code>CodeQuest#2026</code>, or click <b>Copy demo link</b> to share
+          a direct link to the Review Desk. (2) Inspect the two ₹2,000 pending
+          claims (<b>Mandatory safety permit</b> with{" "}
+          <code>safety-permit-receipt.pdf</code> and{" "}
+          <b>Optional souvenir gifts</b> with{" "}
+          <code>souvenir-gifts-receipt.pdf</code>) against the ₹3,000 balance
+          (projected ₹1,000 remaining). (3) Approve the highest-ranked claim as{" "}
+          <code>treasurer</code> (or test duplicate SHA-256 matching by
+          re-uploading <code>safety-permit-receipt.pdf</code> as{" "}
+          <code>safety-permit-copy.pdf</code> as <code>member</code>). (4)
+          Export <b>approved expenses CSV</b> from <b>Treasurer Controls</b> and
           confirm only the single approved claim appears.
         </p>
 

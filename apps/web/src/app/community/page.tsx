@@ -11,6 +11,10 @@ import {
 import { Landmark, ShieldCheck, Users, Wallet } from "lucide-react";
 import { HowItWorksModal } from "@/components/HowItWorksModal";
 import { GitHubRepoLink } from "@/components/GitHubRepoLink";
+import {
+  ReceiptFileField,
+  encodeValidatedReceipt,
+} from "@/components/ReceiptFileField";
 
 const api = process.env.NEXT_PUBLIC_API_URL;
 const domain = process.env.NEXT_PUBLIC_COMMUNITY_COGNITO_DOMAIN;
@@ -34,6 +38,8 @@ type Group = {
   allowed: boolean;
   manager: boolean;
   archived: boolean;
+  archivedAt?: string;
+  archiveReason?: string;
   managers?: string[];
   leadManager?: { sub: string; label: string; role?: string | null } | null;
 };
@@ -95,6 +101,13 @@ type Summary = {
     status: string;
     createdAt?: string;
   }[];
+  myClarifications?: {
+    id: string;
+    title: string;
+    status: string;
+    reason?: string;
+    createdAt?: string;
+  }[];
   spendingByCategory: { name: string; amountPaise: number }[];
 };
 type Claim = {
@@ -129,14 +142,15 @@ type ReviewDesk = {
   audit: Audit[];
 };
 type Receipt = { data: string; type?: string; name?: string };
-async function receiptData(file: File | null) {
-  if (!file?.size) return {};
-  if (file.size > 1048576) throw Error("Receipt exceeds 1 MiB");
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  return {
-    receipt: btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join("")),
-    receiptName: file.name,
-  };
+function maskEmail(email?: string) {
+  const clean = String(email || "").trim().toLowerCase();
+  const at = clean.indexOf("@");
+  if (at <= 0) return "***";
+  const local = clean.slice(0, at);
+  const domain = clean.slice(at + 1);
+  const prefix = local.length >= 2 ? local.slice(0, 2) : local.slice(0, 1);
+  const suffix = local.length >= 5 ? local.slice(-1) : "";
+  return `${prefix}***${suffix}@${domain}`;
 }
 function download(data: Blob, name: string) {
   const url = URL.createObjectURL(data);
@@ -179,6 +193,10 @@ type Ledger = {
 type Profile = {
   verified: boolean;
   email: string;
+  maskedEmail?: string;
+  otpCooldownSeconds?: number;
+  hasActiveCode?: boolean;
+  otpExpiresAt?: string | null;
   sub: string;
   displayName?: string;
   department?: string;
@@ -258,6 +276,13 @@ export default function Community() {
     [message, setMessage] = useState(""),
     [error, setError] = useState("");
   const [howOpen, setHowOpen] = useState(false);
+  const [otpDelivery, setOtpDelivery] = useState<
+    "idle" | "sending" | "sent" | "error"
+  >("idle");
+  const [otpStatusText, setOtpStatusText] = useState("");
+  const [otpCooldown, setOtpCooldown] = useState(0);
+  const [submitFile, setSubmitFile] = useState<File | null>(null);
+  const [replyFiles, setReplyFiles] = useState<Record<string, File | null>>({});
   type CommunitySection =
     | "oversight"
     | "groups"
@@ -386,22 +411,73 @@ export default function Community() {
     void run(restore);
   }, [run]);
   const autoOtpRef = useRef("");
+  const maskedDestination =
+    profile?.maskedEmail || (profile?.email ? maskEmail(profile.email) : "");
+  const sendOtpCode = useCallback(async () => {
+    if (!token || !profile || profile.verified) return;
+    const dest =
+      profile.maskedEmail || (profile.email ? maskEmail(profile.email) : "your email");
+    setOtpDelivery("sending");
+    setOtpStatusText(
+      `Sending 6-digit verification code to ${dest} via Gmail API…`,
+    );
+    setBusy(true);
+    setError("");
+    setMessage("");
+    try {
+      const res = await request<{
+        sent?: boolean;
+        cooldownSeconds?: number;
+      }>(token, "send", {});
+      setOtpDelivery("sent");
+      setOtpCooldown(res.cooldownSeconds || 60);
+      setOtpStatusText(
+        `Verification code sent successfully to ${dest} via Gmail API (valid for 10 minutes). Check your inbox and spam folder.`,
+      );
+    } catch (e) {
+      const msg = (e as Error).message;
+      setOtpDelivery("error");
+      setOtpStatusText(
+        `Could not send verification code to ${dest}: ${msg}`,
+      );
+      setError(msg);
+    } finally {
+      setBusy(false);
+    }
+  }, [token, profile]);
+  useEffect(() => {
+    if (otpCooldown <= 0) return;
+    const timer = setInterval(() => {
+      setOtpCooldown((prev) => (prev > 1 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [otpCooldown]);
+  useEffect(() => {
+    if (!profile || profile.verified) return;
+    if (
+      typeof profile.otpCooldownSeconds === "number" &&
+      profile.otpCooldownSeconds > 0
+    ) {
+      setOtpCooldown((prev) => Math.max(prev, profile.otpCooldownSeconds!));
+    }
+    if (profile.hasActiveCode && otpDelivery === "idle") {
+      const dest =
+        profile.maskedEmail || (profile.email ? maskEmail(profile.email) : "");
+      setOtpDelivery("sent");
+      setOtpStatusText(
+        `A 6-digit verification code was sent to ${dest} via Gmail API. Enter it below to continue.`,
+      );
+    }
+  }, [profile, otpDelivery]);
   useEffect(() => {
     if (!token || !profile || profile.verified || !profile.email) return;
     const autoKey = "club-otp-auto:" + profile.sub + ":" + profile.email;
     if (autoOtpRef.current === autoKey || sessionStorage.getItem(autoKey))
       return;
     autoOtpRef.current = autoKey;
-    void run(async () => {
-      await request(token, "send", {});
-      sessionStorage.setItem(autoKey, "1");
-      setMessage(
-        "Verification code sent automatically to " +
-          profile.email +
-          " (valid for 10 minutes).",
-      );
-    });
-  }, [token, profile, run]);
+    sessionStorage.setItem(autoKey, "1");
+    void sendOtpCode();
+  }, [token, profile, sendOtpCode]);
   useEffect(() => {
     if (token) void run(() => update(token));
   }, [token, run, update]);
@@ -453,10 +529,11 @@ export default function Community() {
   }, [token, activeGroup, eventId, eventBase, run]);
   useEffect(() => {
     let active = true;
-    if (profile?.role === "Main Treasurer" && token)
+    if (profile?.role && token)
       void run(async () => {
+        const targets = (profile.groups || []).filter((g) => g.allowed);
         const rows = await Promise.all(
-          (profile.groups || []).map(async (group) => ({
+          targets.map(async (group) => ({
             group,
             events: (
               await request<{ events: Summary[] }>(
@@ -578,9 +655,14 @@ export default function Community() {
     action: string,
     form: FormData,
     version = ledger?.budget.version,
+    attachedFile: File | null = null,
   ) {
     void run(async () => {
       try {
+        const receiptPayload =
+          action === "reply"
+            ? await encodeValidatedReceipt(attachedFile, "clarification reply")
+            : {};
         setLedger(
           await request<Ledger>(
             token,
@@ -589,13 +671,20 @@ export default function Community() {
               version,
               reason: form.get("reason"),
               acknowledgeDuplicate: form.get("acknowledge") === "on",
-              ...(await receiptData(form.get("file") as File | null)),
+              ...receiptPayload,
             },
           ),
         );
+        if (action === "reply") {
+          setReplyFiles((prev) => ({ ...prev, [id]: null }));
+        }
         if (desk?.claim.id === id) await loadDesk(eventBase, id);
         await update(token);
-        setMessage("Decision saved.");
+        setMessage(
+          action === "reply"
+            ? "Clarification reply and receipt saved."
+            : "Decision saved.",
+        );
       } catch (err) {
         if ((err as { status?: number }).status === 409) {
           try {
@@ -603,6 +692,12 @@ export default function Community() {
             if (desk?.claim.id === id) await loadDesk(eventBase, id);
             await update(token);
           } catch {}
+        }
+        const baseMsg = (err as Error).message;
+        if (action === "reply" && !/not saved/i.test(baseMsg)) {
+          throw Error(
+            `${baseMsg} Your clarification reply was not saved — fix or remove the attachment and try again.`,
+          );
         }
         throw err;
       }
@@ -618,12 +713,62 @@ export default function Community() {
       (a.claim.createdAt || "~").localeCompare(b.claim.createdAt || "~"),
     )
     .slice(0, 12);
+  const memberClarifications = club
+    .flatMap(({ group, events }) =>
+      events.flatMap((ev) =>
+        (ev.myClarifications || []).map((claim) => ({ group, event: ev, claim })),
+      ),
+    )
+    .sort((a, b) =>
+      (a.claim.createdAt || "~").localeCompare(b.claim.createdAt || "~"),
+    );
+  const firstActiveEventTarget = (() => {
+    for (const row of club) {
+      if (!row.group.archived && !row.group.manager && row.events.length > 0) {
+        return { group: row.group, event: row.events[0] };
+      }
+    }
+    for (const row of club) {
+      if (!row.group.archived && row.events.length > 0) {
+        return { group: row.group, event: row.events[0] };
+      }
+    }
+    return null;
+  })();
   const pendingRoles =
     profile?.accounts?.filter((a) => a.roleRequest === "Sub-Treasurer") || [];
   const pendingMemberships =
     profile?.requests?.filter((r) => r.status === "Pending") || [];
   const main = profile?.role === "Main Treasurer",
     staff = main || profile?.role === "Sub-Treasurer";
+  const mostAtRiskGroup = club
+    .map(({ group: g, events: list }) => {
+      const totals = list.reduce(
+        (t, e) => ({
+          allocated: t.allocated + e.budgetPaise,
+          available: t.available + e.remainingPaise,
+          pending: t.pending + e.pendingPaise,
+        }),
+        { allocated: 0, available: 0, pending: 0 },
+      );
+      return {
+        group: g,
+        events: list,
+        ...totals,
+        shortfall: totals.pending - totals.available,
+      };
+    })
+    .filter((row) => !row.group.archived && row.shortfall > 0)
+    .sort((a, b) => b.shortfall - a.shortfall)[0];
+  const subOldestClaim = unresolved.find((u) => u.group.manager);
+  const subOldestJoin = [...pendingMemberships]
+    .filter((r) => profile?.groups?.some((g) => g.id === r.group && g.manager))
+    .sort((a, b) => (a.timestamp || "~").localeCompare(b.timestamp || "~"))[0];
+  const subHighlightClaims =
+    Boolean(subOldestClaim) &&
+    (!subOldestJoin ||
+      (subOldestClaim!.claim.createdAt || "~") <=
+        (subOldestJoin.timestamp || "~"));
   useEffect(() => {
     if (!profile?.role) return;
     const explicit = new URLSearchParams(location.search).get("section");
@@ -730,29 +875,46 @@ export default function Community() {
             </button>
           </article>
         ) : !profile ? null : !profile.verified ? (
-          <section>
+          <section className="otp-panel">
             <h2>Verify your email</h2>
             <p>
-              A 6-digit verification code (valid for 10 minutes) is sent
-              automatically when you sign in with Google to{" "}
-              <b>{profile.email}</b>.
+              Enter the 6-digit verification code sent from our Gmail API sender
+              to masked address <b>{maskedDestination}</b> (valid for 10
+              minutes).
             </p>
-            <button
-              disabled={busy}
-              onClick={() =>
-                run(async () => {
-                  await request(token, "send", {});
-                  setMessage(
-                    "Check your inbox for the verification code (valid for 10 minutes).",
-                  );
-                })
+            <div
+              role="status"
+              aria-live="polite"
+              className={
+                "otp-status-box " +
+                (otpDelivery === "sending"
+                  ? "is-sending"
+                  : otpDelivery === "sent"
+                    ? "is-sent"
+                    : otpDelivery === "error"
+                      ? "is-error"
+                      : "")
               }
             >
-              Send or resend code
-            </button>
+              {otpStatusText ||
+                `Ready to send a verification code to ${maskedDestination}.`}
+            </div>
+            <div className="tools">
+              <button
+                type="button"
+                disabled={busy || otpDelivery === "sending" || otpCooldown > 0}
+                onClick={() => void sendOtpCode()}
+              >
+                {otpDelivery === "sending"
+                  ? "Sending code…"
+                  : otpCooldown > 0
+                    ? `Resend available in ${otpCooldown}s`
+                    : "Send or resend code"}
+              </button>
+            </div>
             <Form submit={(f) => mutate("verify", { code: f.get("code") })}>
               <label>
-                Verification code
+                Verification code (for {maskedDestination})
                 <input
                   name="code"
                   className="otp-input"
@@ -764,7 +926,9 @@ export default function Community() {
                   required
                 />
               </label>
-              <button disabled={busy}>Verify code</button>
+              <button disabled={busy || otpDelivery === "sending"}>
+                Verify code
+              </button>
             </Form>
           </section>
         ) : !profile.role ? (
@@ -898,6 +1062,7 @@ export default function Community() {
                             </button>
                           )}
                         {(n.type === "GROUP_DELETED" ||
+                          n.type === "GROUP_ARCHIVED" ||
                           n.type === "JOIN_REJECTED") && (
                           <button
                             type="button"
@@ -939,7 +1104,121 @@ export default function Community() {
             {main && section === "oversight" && (
               <section className="section-page" key={section}>
                 <h2>Club oversight</h2>
-                <div className="workspace-cards">
+                {mostAtRiskGroup ? (
+                  <div className="next-action-card is-risk">
+                    <div>
+                      <small>NEXT ACTION · OVERSPEND RISK</small>
+                      <h3>
+                        {mostAtRiskGroup.group.name}: pending claims exceed
+                        available budget
+                      </h3>
+                      <p>
+                        Forecast based on pending claims:{" "}
+                        {money(mostAtRiskGroup.pending)} pending against{" "}
+                        {money(mostAtRiskGroup.available)} available (
+                        {money(mostAtRiskGroup.shortfall)} potential shortfall).
+                      </p>
+                    </div>
+                    <div className="tools">
+                      {(() => {
+                        const firstRiskClaim = unresolved.find(
+                          (u) => u.group.id === mostAtRiskGroup.group.id,
+                        );
+                        return firstRiskClaim ? (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              openDesk(
+                                firstRiskClaim.group.id,
+                                firstRiskClaim.event.id,
+                                firstRiskClaim.claim.id,
+                              )
+                            }
+                          >
+                            Review at-risk claim
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => {
+                              pick(mostAtRiskGroup.group.id);
+                              navigateSection(
+                                "group",
+                                false,
+                                mostAtRiskGroup.group.id,
+                                "",
+                              );
+                            }}
+                          >
+                            Open {mostAtRiskGroup.group.name}
+                          </button>
+                        );
+                      })()}
+                    </div>
+                  </div>
+                ) : unresolved[0] ? (
+                  <div className="next-action-card">
+                    <div>
+                      <small>NEXT ACTION · OLDEST UNRESOLVED ITEM</small>
+                      <h3>
+                        Review {unresolved[0].claim.title} (
+                        {ageLabel(unresolved[0].claim.createdAt)})
+                      </h3>
+                      <p>
+                        Waiting in {unresolved[0].group.name} ·{" "}
+                        {unresolved[0].event.name} ({unresolved[0].claim.status}
+                        ).
+                      </p>
+                    </div>
+                    <div className="tools">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          openDesk(
+                            unresolved[0].group.id,
+                            unresolved[0].event.id,
+                            unresolved[0].claim.id,
+                          )
+                        }
+                      >
+                        Open Review Desk
+                      </button>
+                    </div>
+                  </div>
+                ) : pendingRoles[0] || pendingMemberships[0] ? (
+                  <div className="next-action-card">
+                    <div>
+                      <small>NEXT ACTION · APPROVAL QUEUE</small>
+                      <h3>
+                        {pendingRoles[0]
+                          ? `Review Sub-Treasurer request from ${pendingRoles[0].displayName || pendingRoles[0].email}`
+                          : `Review join request from ${pendingMemberships[0].email}`}
+                      </h3>
+                      <p>
+                        {pendingRoles.length} role application(s) and{" "}
+                        {pendingMemberships.length} membership request(s)
+                        waiting.
+                      </p>
+                    </div>
+                    <div className="tools">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          document
+                            .getElementById("oversight-action-queue")
+                            ?.scrollIntoView({ behavior: "smooth" })
+                        }
+                      >
+                        Go to Action queue
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+                <div className="workspace-cards" id="oversight-action-queue">
                   <article>
                     <h3>Action queue</h3>
                     {pendingRoles.length === 0 &&
@@ -1173,6 +1452,177 @@ export default function Community() {
             )}
             {section === "groups" && (
               <section className="section-page" key={section}>
+                {profile.role === "Member" && (
+                  <div className="next-action-card">
+                    <div>
+                      <small>MEMBER NEXT ACTION</small>
+                      {memberClarifications.length > 0 ? (
+                        <>
+                          <h3>Reply to clarification</h3>
+                          <p>
+                            <b>{memberClarifications[0].claim.title}</b> in{" "}
+                            {memberClarifications[0].group.name} ·{" "}
+                            {memberClarifications[0].event.name}
+                            {memberClarifications[0].claim.reason
+                              ? ` — "${memberClarifications[0].claim.reason}"`
+                              : ""}
+                          </p>
+                        </>
+                      ) : firstActiveEventTarget ? (
+                        <>
+                          <h3>Submit expense</h3>
+                          <p>
+                            Ready in <b>{firstActiveEventTarget.group.name}</b>{" "}
+                            · {firstActiveEventTarget.event.name} (
+                            {money(firstActiveEventTarget.event.remainingPaise)}{" "}
+                            available).
+                          </p>
+                        </>
+                      ) : (profile.groups || []).some((g) => g.allowed && !g.archived) ? (
+                        <>
+                          <h3>Submit expense</h3>
+                          <p>
+                            Open your approved group to submit a claim once an
+                            event budget is created.
+                          </p>
+                        </>
+                      ) : (
+                        <>
+                          <h3>Request group membership</h3>
+                          <p>
+                            Choose a group below to request access before
+                            submitting expenses.
+                          </p>
+                        </>
+                      )}
+                    </div>
+                    <div className="tools">
+                      {memberClarifications.length > 0 ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => {
+                            const target = memberClarifications[0];
+                            pick(target.group.id);
+                            setEvent(target.event.id);
+                            navigateSection(
+                              "ledger",
+                              false,
+                              target.group.id,
+                              target.event.id,
+                            );
+                          }}
+                        >
+                          Reply to clarification
+                        </button>
+                      ) : firstActiveEventTarget ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => {
+                            pick(firstActiveEventTarget.group.id);
+                            setEvent(firstActiveEventTarget.event.id);
+                            navigateSection(
+                              "submit",
+                              false,
+                              firstActiveEventTarget.group.id,
+                              firstActiveEventTarget.event.id,
+                            );
+                          }}
+                        >
+                          Submit expense
+                        </button>
+                      ) : (
+                        (() => {
+                          const g = (profile.groups || []).find(
+                            (x) => x.allowed && !x.archived,
+                          );
+                          return g ? (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => {
+                                pick(g.id);
+                                navigateSection("group", false, g.id, "");
+                              }}
+                            >
+                              Open {g.name}
+                            </button>
+                          ) : null;
+                        })()
+                      )}
+                    </div>
+                  </div>
+                )}
+                {profile.role === "Sub-Treasurer" && (
+                  <div className="next-action-card">
+                    <div>
+                      <small>SUB-TREASURER NEXT ACTION</small>
+                      {subHighlightClaims && subOldestClaim ? (
+                        <>
+                          <h3>Review next claim</h3>
+                          <p>
+                            <b>{subOldestClaim.claim.title}</b> in{" "}
+                            {subOldestClaim.group.name} ·{" "}
+                            {subOldestClaim.event.name} (
+                            {ageLabel(subOldestClaim.claim.createdAt)}).
+                          </p>
+                        </>
+                      ) : subOldestJoin ? (
+                        <>
+                          <h3>Handle join requests</h3>
+                          <p>
+                            <b>{subOldestJoin.email}</b> requested{" "}
+                            {subOldestJoin.source ? "transfer to " : "access to "}
+                            <b>
+                              {profile.groups?.find(
+                                (g) => g.id === subOldestJoin.group,
+                              )?.name || "your group"}
+                            </b>{" "}
+                            ({ageLabel(subOldestJoin.timestamp)}).
+                          </p>
+                        </>
+                      ) : (
+                        <>
+                          <h3>Assigned groups up to date</h3>
+                          <p>
+                            No pending claims or join requests are waiting across
+                            your assigned groups.
+                          </p>
+                        </>
+                      )}
+                    </div>
+                    <div className="tools">
+                      {subHighlightClaims && subOldestClaim ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            openDesk(
+                              subOldestClaim.group.id,
+                              subOldestClaim.event.id,
+                              subOldestClaim.claim.id,
+                            )
+                          }
+                        >
+                          Review next claim
+                        </button>
+                      ) : subOldestJoin ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            document
+                              .getElementById("sub-join-queue")
+                              ?.scrollIntoView({ behavior: "smooth" })
+                          }
+                        >
+                          Handle join requests
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
+                )}
                 <div className="tools">
                   <h2>
                     <Users size={20} /> Club groups
@@ -1225,7 +1675,7 @@ export default function Community() {
                 </details>
               )}
               {staff && !main && (
-                <article style={{ marginBottom: 16 }}>
+                <article id="sub-join-queue" style={{ marginBottom: 16 }}>
                   <h3>Assigned group join &amp; transfer queue</h3>
                   {pendingMemberships.length === 0 ? (
                     <p>No pending join requests in your assigned groups.</p>
@@ -1343,8 +1793,22 @@ export default function Community() {
             )}
             {section === "group" && activeGroup && group && (
               <section className="section-page" key={section}>
-                <h2>{group.group.name}</h2>
+                <h2>
+                  {group.group.name}
+                  {group.group.archived ? " (Archived · Read-only)" : ""}
+                </h2>
                 <p>{group.group.description}</p>
+                {group.group.archived && (
+                  <div className="archive-banner" role="status">
+                    <b>Archived group (read-only mode):</b> New joins, events,
+                    claims, and review actions are stopped. Past budgets,
+                    claims, receipts, Closeout CSV, and approval history remain
+                    available to authorised treasurers.
+                    {group.group.archiveReason
+                      ? " Reason: " + group.group.archiveReason
+                      : ""}
+                  </div>
+                )}
                 {group.group.leadManager && (
                   <p className="guide-hint">
                     Lead{" "}
@@ -1557,57 +2021,138 @@ export default function Community() {
                       <summary>Group administration history</summary>
                       <History rows={group.history || []} />
                     </details>
-                    <details>
-                      <summary>Delete group &amp; notify members</summary>
-                      <p className="desk-warning">
-                        Deleting <b>{group.group.name}</b> permanently removes
-                        the group, closes memberships and pending join requests,
-                        and posts an action notification to every connected
-                        member.
+                    <details open>
+                      <summary>
+                        {activeGroup.archived
+                          ? "Archive status & reopen group"
+                          : "Archive group (default way to close)"}
+                      </summary>
+                      <p className="guide-hint">
+                        {activeGroup.archived
+                          ? "This group is archived in read-only mode. Past budgets, claims, receipts, Closeout CSV, and approval history remain intact for authorised treasurers."
+                          : "Archiving stops new joins, events, claims, and edits while keeping all past budgets, claims, receipts, and approval history accessible in read-only mode to authorised treasurers."}
                       </p>
-                      <Form
-                        submit={(f) => {
-                          if (f.get("confirmDelete") !== "on") {
-                            setError(
-                              "Check the confirmation box before deleting this group.",
-                            );
-                            return;
+                      {!activeGroup.archived ? (
+                        <Form
+                          submit={(f) =>
+                            void run(async () => {
+                              await request(token, "archive-group", {
+                                group: groupId,
+                                archived: true,
+                                reason: f.get("reason"),
+                              });
+                              await update(token);
+                              setMessage(
+                                "Group archived in read-only mode. Past records remain preserved for authorised treasurers.",
+                              );
+                            })
                           }
-                          void run(async () => {
-                            await request(token, "delete-group", {
-                              group: groupId,
-                              reason: f.get("reason"),
-                            });
-                            pick("");
-                            await update(token);
-                            setMessage(
-                              "Group deleted and connected members notified.",
-                            );
-                            navigateSection(
-                              main ? "oversight" : "groups",
-                              false,
-                              "",
-                              "",
-                            );
-                          });
-                        }}
-                      >
-                        <label>
-                          Reason sent to connected members
-                          <input
-                            name="reason"
-                            required
-                            maxLength={500}
-                            placeholder="e.g., Merged into Technical Events or event concluded"
-                          />
-                        </label>
-                        <label className="desk-check">
-                          <input type="checkbox" name="confirmDelete" /> I
-                          confirm permanent deletion of {group.group.name} and
-                          notification of all connected members.
-                        </label>
-                        <button disabled={busy}>Delete group permanently</button>
-                      </Form>
+                        >
+                          <label>
+                            Archive reason (optional)
+                            <input
+                              name="reason"
+                              maxLength={500}
+                              placeholder="e.g., Semester concluded — keep audit trail read-only"
+                            />
+                          </label>
+                          <button disabled={busy}>Archive group</button>
+                        </Form>
+                      ) : (
+                        main && (
+                          <Form
+                            submit={(f) =>
+                              void run(async () => {
+                                await request(token, "archive-group", {
+                                  group: groupId,
+                                  archived: false,
+                                  reason: f.get("reason"),
+                                });
+                                await update(token);
+                                setMessage("Group reopened for active use.");
+                              })
+                            }
+                          >
+                            <label>
+                              Reopen reason (optional)
+                              <input
+                                name="reason"
+                                maxLength={500}
+                                placeholder="e.g., Reopened for Spring TechFest"
+                              />
+                            </label>
+                            <button disabled={busy}>Reopen active group</button>
+                          </Form>
+                        )
+                      )}
+                    </details>
+                    <details>
+                      <summary>
+                        Permanent deletion (empty groups only)
+                      </summary>
+                      {(group.members?.length ?? 0) > 0 ||
+                      events.length > 0 ||
+                      (profile.requests?.some((r) => r.group === groupId) ??
+                        false) ? (
+                        <p className="desk-warning">
+                          Permanent deletion is unavailable because{" "}
+                          <b>{group.group.name}</b> has existing events, claims,
+                          receipts, memberships, or requests. Use{" "}
+                          <b>Archive group</b> above to close it safely while
+                          preserving its audit trail.
+                        </p>
+                      ) : (
+                        <>
+                          <p className="desk-warning">
+                            Permanent deletion is reserved strictly for empty
+                            groups with no events, claims, receipts, or
+                            memberships.
+                          </p>
+                          <Form
+                            submit={(f) => {
+                              if (f.get("confirmDelete") !== "on") {
+                                setError(
+                                  "Check the confirmation box before deleting this empty group.",
+                                );
+                                return;
+                              }
+                              void run(async () => {
+                                await request(token, "delete-group", {
+                                  group: groupId,
+                                  reason: f.get("reason"),
+                                });
+                                pick("");
+                                await update(token);
+                                setMessage("Empty group permanently deleted.");
+                                navigateSection(
+                                  main ? "oversight" : "groups",
+                                  false,
+                                  "",
+                                  "",
+                                );
+                              });
+                            }}
+                          >
+                            <label>
+                              Deletion reason
+                              <input
+                                name="reason"
+                                required
+                                maxLength={500}
+                                placeholder="e.g., Created with a typo before adding members or events"
+                              />
+                            </label>
+                            <label className="desk-check">
+                              <input type="checkbox" name="confirmDelete" /> I
+                              confirm permanent deletion of empty group{" "}
+                              {group.group.name}.
+                            </label>
+                            <button disabled={busy}>
+                              Delete empty group permanently
+                            </button>
+                          </Form>
+                        </>
+                      )}
                     </details>
                     {!activeGroup.archived && (
                       <details>
@@ -1874,15 +2419,34 @@ export default function Community() {
                         )}
                         {!activeGroup.archived &&
                           c.status === "Clarification requested" && (
-                            <Form submit={(f) => review(c.id, "reply", f)}>
+                            <Form
+                              submit={(f) =>
+                                review(
+                                  c.id,
+                                  "reply",
+                                  f,
+                                  ledger.budget.version,
+                                  replyFiles[c.id] || null,
+                                )
+                              }
+                            >
                               <label>
                                 Reply
                                 <input name="reason" required maxLength={500} />
                               </label>
-                              <label>
-                                Corrected receipt (optional)
-                                <input name="file" type="file" />
-                              </label>
+                              <ReceiptFileField
+                                label="Corrected receipt (optional)"
+                                inputName="file"
+                                disabled={busy}
+                                contextLabel="clarification reply"
+                                file={replyFiles[c.id] || null}
+                                onChange={(nextFile) =>
+                                  setReplyFiles((prev) => ({
+                                    ...prev,
+                                    [c.id]: nextFile,
+                                  }))
+                                }
+                              />
                               <button disabled={busy}>Resubmit claim</button>
                             </Form>
                           )}
@@ -1910,27 +2474,44 @@ export default function Community() {
                   <Form
                     submit={(f) =>
                       void run(async () => {
-                        setLedger(
-                          await request<Ledger>(token, eventBase + "/claims", {
-                            title: f.get("title"),
-                            amountPaise: paise(f.get("amount")),
-                            category: f.get("category"),
-                            deadline: f.get("deadline"),
-                            purpose: f.get("purpose"),
-                            ...(await receiptData(
-                              f.get("file") as File | null,
-                            )),
-                          }),
-                        );
-                        await update(token);
-                        setMessage("Claim submitted.");
-                        navigateSection("ledger");
+                        try {
+                          const receiptPayload = await encodeValidatedReceipt(
+                            submitFile,
+                            "claim",
+                          );
+                          setLedger(
+                            await request<Ledger>(token, eventBase + "/claims", {
+                              title: f.get("title"),
+                              amountPaise: paise(f.get("amount")),
+                              category: f.get("category"),
+                              deadline: f.get("deadline"),
+                              purpose: f.get("purpose"),
+                              ...receiptPayload,
+                            }),
+                          );
+                          setSubmitFile(null);
+                          await update(token);
+                          setMessage("Claim submitted and saved.");
+                          navigateSection("ledger");
+                        } catch (err) {
+                          const baseMsg = (err as Error).message;
+                          throw Error(
+                            /not saved/i.test(baseMsg)
+                              ? baseMsg
+                              : `${baseMsg} Your claim was not saved — fix or remove the attachment and try again.`,
+                          );
+                        }
                       })
                     }
                   >
                     <label>
                       Description
-                      <input name="title" required maxLength={100} />
+                      <input
+                        name="title"
+                        required
+                        maxLength={100}
+                        placeholder="e.g., Mandatory safety permit"
+                      />
                     </label>
                     <label>
                       Amount in rupees
@@ -1961,10 +2542,14 @@ export default function Community() {
                       Needed by
                       <input name="deadline" type="date" />
                     </label>
-                    <label>
-                      Fictional receipt
-                      <input name="file" type="file" />
-                    </label>
+                    <ReceiptFileField
+                      label="Fictional receipt (optional)"
+                      inputName="file"
+                      disabled={busy}
+                      contextLabel="claim"
+                      file={submitFile}
+                      onChange={setSubmitFile}
+                    />
                     <button disabled={busy}>Submit claim</button>
                   </Form>
                 </section>

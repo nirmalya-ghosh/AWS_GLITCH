@@ -14,7 +14,10 @@ const testTable =
   process.env.COMMUNITY_TEST_TABLE || "club-community-check-" + randomUUID();
 process.env.TABLE_NAME = testTable;
 process.env.COMMUNITY_CLIENT_ID = "test-client";
-const { communityRequest } = require("../services/live/handler.cjs");
+const {
+  communityRequest,
+  groupHasLedgerRecords,
+} = require("../services/live/handler.cjs");
 const ddb = new DynamoDBClient({});
 const { S3Client, DeleteObjectCommand } = require("@aws-sdk/client-s3");
 const uploads = [];
@@ -40,6 +43,7 @@ const club = createCommunity({
   TableName: testTable,
   otpSecret: "test-only-secret-for-dynamodb-validation",
   founderEmail: founder.email,
+  hasGroupRecords: groupHasLedgerRecords,
   sendCode: async (email, code) => mailbox.set(email, code),
   clock: () => now,
 });
@@ -169,7 +173,7 @@ async function verify() {
     amountPaise: 300000,
   });
   await checked(member, root + "/demo/claims", {
-    title: "Optional souvenirs",
+    title: "Optional souvenir gifts",
     amountPaise: 200000,
   });
   const submitted = await checked(member, root + "/demo/claims", {
@@ -258,7 +262,7 @@ async function verify() {
   }, 0);
   assert.equal(csvTotalPaise, end.budget.budgetPaise - end.budget.remainingPaise);
   assert.match(csv, /"Mandatory safety permit","2000\.00","sub@example\.test"/);
-  assert.doesNotMatch(csv, /Optional souvenirs|live-demo\//);
+  assert.doesNotMatch(csv, /Optional souvenir gifts|live-demo\//);
   assert.equal((await event(member, root + "/demo/closeout")).status, 403);
   assert.equal((await event(outsider, root + "/demo/closeout")).status, 403);
   const eventSummaries = (await checked(founder, root)).events;
@@ -281,7 +285,7 @@ async function verify() {
       title: "Earlier receipt",
       amountPaise: 10000,
       receipt: receiptBody,
-      receiptName: "first.txt",
+      receiptName: "souvenir-gifts-receipt.pdf",
     });
     uploads.push(firstFile.claims[0].receiptKey);
     const alternate = Buffer.from("FICTIONAL DUPLICATE TEST RECEIPT").toString(
@@ -291,7 +295,7 @@ async function verify() {
       title: "Earlier duplicate",
       amountPaise: 10000,
       receipt: alternate,
-      receiptName: "original.txt",
+      receiptName: "safety-permit-receipt.pdf",
     });
     const indexedEarlier = earlier.claims.find(
       (c) => c.title === "Earlier duplicate",
@@ -301,7 +305,7 @@ async function verify() {
       title: "Safety permit",
       amountPaise: 20000,
       receipt: alternate,
-      receiptName: "renamed.txt",
+      receiptName: "safety-permit-copy.pdf",
     });
     const duplicateId = secondFile.claims[0].id,
       claimPath = root + "/duplicates/claims/" + duplicateId;
@@ -536,11 +540,18 @@ async function verify() {
       ).reason,
       "Attach the corrected receipt",
     );
+    const memberRollup = (await checked(member, root)).events.find(
+      (e) => e.id === "duplicates",
+    );
+    assert.ok(
+      memberRollup?.myClarifications?.some((c) => c.id === clarificationId),
+      "Member event summary must surface pending clarification for home Next Action",
+    );
     const revised = await checked(member, clarifyPath + "/reply", {
       version: asked.budget.version,
       reason: "Corrected receipt attached",
       receipt: Buffer.from("FICTIONAL CORRECTED RECEIPT").toString("base64"),
-      receiptName: "corrected.txt",
+      receiptName: "corrected-receipt.pdf",
     });
     const corrected = revised.claims.find((c) => c.id === clarificationId);
     uploads.push(corrected.receiptKey);
@@ -620,26 +631,66 @@ async function verify() {
   for (const n of promoted.notices) {
     await op(changed, "dismiss-notice", { id: n.id });
   }
-  // Delete group beta and confirm connected member receives GROUP_DELETED notice
-  await op(founder, "delete-group", {
-    group: beta,
-    reason: "Beta track merged after fest",
-  });
-  const afterDelete = await op(changed, "status");
-  assert.equal(
-    afterDelete.groups.some((g) => g.id === beta),
-    false,
+  // Permanent deletion of a non-empty group must fail with 409; archiving must preserve read-only history & block new activity
+  await denied(
+    () =>
+      op(founder, "delete-group", {
+        group: beta,
+        reason: "Attempt delete non-empty beta",
+      }),
+    409,
   );
-  const delNotice = afterDelete.notices.find((n) => n.type === "GROUP_DELETED");
-  assert.ok(delNotice && /Beta track merged/.test(delNotice.detail));
-  await denied(() => op(changed, "group", {}, { group: beta }), 404);
-  await op(changed, "dismiss-notice", { id: delNotice.id });
+  await denied(
+    () =>
+      op(founder, "delete-group", {
+        group: alpha,
+        reason: "Attempt delete non-empty alpha with events & receipts",
+      }),
+    409,
+  );
+  // Transfer member back or test archiving alpha directly
+  await op(founder, "archive-group", {
+    group: alpha,
+    archived: true,
+    reason: "Semester concluded — keep read-only ledger",
+  });
+  // Authorised treasurer (sub) retains read-only access to group, budgets, claims, receipts, Review Desk & Closeout CSV
+  const archivedGroupView = await op(sub, "group", {}, { group: alpha });
+  assert.equal(archivedGroupView.group.archived, true);
+  assert.ok((await checked(sub, root)).events.some((e) => e.id === "demo"));
+  const archivedLedger = await checked(sub, root + "/demo");
+  assert.equal(archivedLedger.budget.remainingPaise, 100000);
+  assert.equal((await checked(sub, root + "/demo/closeout")).approvedCount, 1);
+  // New write activity in archived group is blocked with 403
+  assert.equal(
+    (
+      await event(sub, root + "/blocked-new/create", {
+        name: "Should fail on archived group",
+        amountPaise: 10000,
+      })
+    ).status,
+    403,
+  );
+  await denied(() => op(outsider, "join", { group: alpha }), 403);
+  // Reserve permanent deletion strictly for empty groups
+  const emptyGroup = (
+    await op(founder, "create-group", {
+      name: "Temporary Empty Group",
+      description: "Created empty to verify empty-only permanent delete",
+    })
+  ).id;
+  await op(founder, "delete-group", {
+    group: emptyGroup,
+    reason: "Cleanup unused empty group",
+  });
+  await denied(() => op(founder, "group", {}, { group: emptyGroup }), 404);
   const autoClub = createCommunity({
     db: DynamoDBDocumentClient.from(ddb),
     TableName: testTable,
     otpSecret: "test-only-secret-for-dynamodb-validation",
     founderEmail: founder.email,
     autoVerifyFounder: true,
+    hasGroupRecords: groupHasLedgerRecords,
     namespace: "COMMUNITY#AUTO-FOUNDER-TEST",
     sendCode: async (email, code) => mailbox.set("auto:" + email, code),
     clock: () => now,
@@ -648,10 +699,33 @@ async function verify() {
   assert.equal(founderAuto.verified, true);
   assert.equal(founderAuto.role, "Main Treasurer");
   assert.equal(mailbox.has("auto:" + founder.email), false);
-  const memberAuto = await autoClub.handle("status", member);
-  assert.equal(memberAuto.verified, false);
+  // Full OTP flow test with a non-founder account while founder skips OTP
+  const nonFounder = {
+    sub: "nonfounder-pilot",
+    email: "nonfounder.pilot@example.test",
+    verified: true,
+  };
+  const nfBefore = await autoClub.handle("status", nonFounder);
+  assert.equal(nfBefore.verified, false);
+  assert.equal(nfBefore.maskedEmail, "no***t@example.test");
+  assert.equal(nfBefore.otpCooldownSeconds, 0);
+  const nfSent = await autoClub.handle("send", nonFounder);
+  assert.equal(nfSent.sent, true);
+  assert.equal(nfSent.cooldownSeconds, 60);
+  const nfStatusAfterSend = await autoClub.handle("status", nonFounder);
+  assert.equal(nfStatusAfterSend.otpCooldownSeconds, 60);
+  assert.equal(nfStatusAfterSend.hasActiveCode, true);
+  const nfVerify = await autoClub.handle("verify", nonFounder, {
+    code: mailbox.get("auto:" + nonFounder.email),
+  });
+  assert.equal(nfVerify.verified, true);
+  const nfStatusAfterVerify = await autoClub.handle("status", nonFounder);
+  assert.equal(nfStatusAfterVerify.verified, true);
+  assert.equal(nfStatusAfterVerify.role, null);
+  await autoClub.handle("role", nonFounder, { role: "Member" });
+  assert.equal((await autoClub.handle("status", nonFounder)).role, "Member");
   console.log(
-    "Passed: OTP attempt limit, throttling, expiry, re-verification, autoVerifyFounder, role escalation protection, two-group isolation, transfer, and atomic AWS approval with INR 1000 remaining.",
+    "Passed: non-founder OTP flow, autoVerifyFounder, archive read-only preservation, empty-only permanent deletion, role escalation protection, two-group isolation, transfer, and atomic AWS approval with INR 1000 remaining.",
   );
 }
 (async () => {

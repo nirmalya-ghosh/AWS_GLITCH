@@ -124,25 +124,39 @@ async function exactMatches(claim, group) {
 }
 async function saveReceipt(body, claim, context, eventId, auditItem) {
   const input = body.receipt;
-  if (typeof input !== "string" || input.length > 1398104)
-    fail(400, "Invalid receipt");
+  if (typeof input !== "string")
+    fail(
+      400,
+      "Invalid receipt upload. Upload a PDF, PNG, JPG, or TXT file up to 1 MB. Your claim was not saved.",
+    );
+  if (input.length > 1398104)
+    fail(400, "Receipt file exceeds the 1 MB limit. Your claim was not saved.");
   const bytes = Buffer.from(input, "base64");
-  if (
-    !bytes.length ||
-    bytes.length > 1048576 ||
-    bytes.toString("base64") !== input
-  )
-    fail(400, "Invalid receipt");
+  if (bytes.length > 1048576)
+    fail(400, "Receipt file exceeds the 1 MB limit. Your claim was not saved.");
+  if (!bytes.length || bytes.toString("base64") !== input)
+    fail(
+      400,
+      "Invalid receipt upload. Upload a PDF, PNG, JPG, or TXT file up to 1 MB. Your claim was not saved.",
+    );
   const revision = randomUUID();
   const receiptKey = "live-demo/" + eventId + "/" + claim.id + "/" + revision;
-  await s3.send(
-    new PutObjectCommand({
-      Bucket,
-      Key: receiptKey,
-      Body: bytes,
-      ContentType: "application/octet-stream",
-    }),
-  );
+  try {
+    await s3.send(
+      new PutObjectCommand({
+        Bucket,
+        Key: receiptKey,
+        Body: bytes,
+        ContentType: "application/octet-stream",
+      }),
+    );
+  } catch (err) {
+    console.error("S3 receipt upload failed:", err?.name || err?.message);
+    fail(
+      502,
+      "Could not upload the receipt to private S3 storage. Your claim was not saved.",
+    );
+  }
   const receiptGroup = context ? context.group : "demo";
   const receiptEvent = context ? context.event : eventId;
   const receiptSha256 = createHash("sha256").update(bytes).digest("hex");
@@ -505,12 +519,32 @@ function createOtpSender({
     fail(503, "Unsupported OTP delivery provider configured: " + mode);
   };
 }
+async function groupHasLedgerRecords(groupId) {
+  const receipts = await db.send(
+    new QueryCommand({
+      TableName,
+      KeyConditionExpression: "PK=:pk",
+      ExpressionAttributeValues: { ":pk": "RECEIPTS#" + groupId },
+      ProjectionExpression: "PK",
+      Limit: 1,
+      ConsistentRead: true,
+    }),
+  );
+  if (receipts.Items?.length) return true;
+  const events = await pages(ScanCommand, {
+    FilterExpression: "begins_with(PK,:prefix)",
+    ExpressionAttributeValues: { ":prefix": "EVENT#cw-" + groupId + "-" },
+    ProjectionExpression: "PK",
+  });
+  return events.length > 0;
+}
 const communityHandler = createCommunity({
   db,
   TableName,
   otpSecret: process.env.COMMUNITY_OTP_SECRET,
   founderEmail: process.env.COMMUNITY_FOUNDER_EMAIL,
   autoVerifyFounder: Boolean(process.env.COMMUNITY_FOUNDER_EMAIL),
+  hasGroupRecords: groupHasLedgerRecords,
   sendCode: createOtpSender(),
 });
 const communityRoute = (e) =>
@@ -585,6 +619,17 @@ async function communityRequest(e, jwt, workspace) {
                   status,
                   createdAt,
                 }))
+              : [],
+            myClarifications: !auth.manager
+              ? viewData.claims
+                  .filter((c) => c.status === "Clarification requested")
+                  .map(({ id, title, status, reason, createdAt }) => ({
+                    id,
+                    title,
+                    status,
+                    reason: reason || "",
+                    createdAt,
+                  }))
               : [],
             spendingByCategory: [...categories].map(([name, amountPaise]) => ({
               name,
@@ -1042,6 +1087,7 @@ async function handle(e, context) {
 }
 exports.handler = (e) => handle(e);
 exports.communityRequest = communityRequest;
+exports.groupHasLedgerRecords = groupHasLedgerRecords;
 exports.buildOtpMimeMessage = buildOtpMimeMessage;
 exports.loadGmailConfig = loadGmailConfig;
 exports.clearGmailSecretCache = clearGmailSecretCache;

@@ -228,6 +228,7 @@ async function main() {
     TableName: "mem-table",
     otpSecret: "test-otp-secret-at-least-32-chars!!",
     founderEmail: "nirmalyaghosh2127@gmail.com",
+    autoVerifyFounder: true,
     clock: () => now,
     sendCode: async (email, code, meta) => {
       if (deliverBehavior === "fail") {
@@ -238,6 +239,13 @@ async function main() {
   });
   const pilotIdentity = { sub: "sub-pilot", email: "pilot@example.com", verified: true };
 
+  // Non-founder status before OTP exposes maskedEmail and zero cooldown (founder auto-verifies, non-founder must verify OTP)
+  const initialStatus = await community.handle("status", pilotIdentity, {});
+  assert.equal(initialStatus.verified, false);
+  assert.equal(initialStatus.maskedEmail, "pi***t@example.com");
+  assert.equal(initialStatus.otpCooldownSeconds, 0);
+  assert.equal(initialStatus.hasActiveCode, false);
+
   // Failed delivery must throw 503, store NO active hash, and allow retry without 60s lockout
   await assert.rejects(
     () => community.handle("send", pilotIdentity, {}),
@@ -246,11 +254,19 @@ async function main() {
   const afterFail = db.store.get("COMMUNITY#AWS-GLITCH#OTP||sub-pilot");
   assert.equal(afterFail.hash, undefined, "Failed send must not store an active OTP hash");
   assert.equal(afterFail.sentAt, 0, "Failed send must not impose 60s cooldown");
+  const statusAfterFail = await community.handle("status", pilotIdentity, {});
+  assert.equal(statusAfterFail.otpCooldownSeconds, 0);
+  assert.equal(statusAfterFail.hasActiveCode, false);
 
   // Immediate retry succeeds once Gmail recovers
   deliverBehavior = "ok";
   const sendOk = await community.handle("send", pilotIdentity, {});
   assert.equal(sendOk.sent, true);
+  assert.equal(sendOk.cooldownSeconds, 60);
+  assert.equal(sendOk.maskedEmail, "pi***t@example.com");
+  const statusAfterSend = await community.handle("status", pilotIdentity, {});
+  assert.equal(statusAfterSend.otpCooldownSeconds, 60);
+  assert.equal(statusAfterSend.hasActiveCode, true);
   assert.equal(sent.length, 1);
   const activeOtp = sent[0].code;
 
@@ -260,13 +276,16 @@ async function main() {
     (err) => err && err.status === 429 && /one minute/i.test(err.message),
   );
 
-  // Wrong code rejected, valid code succeeds once, and reusing consumed code fails
+  // Wrong code rejected, valid code succeeds once for non-founder (leaving role null for role picker), and reusing consumed code fails
   await assert.rejects(
     () => community.handle("verify", pilotIdentity, { code: "000000" }),
     (err) => err && err.status === 400 && /Incorrect code/.test(err.message),
   );
   const verified = await community.handle("verify", pilotIdentity, { code: activeOtp });
   assert.equal(verified.verified, true);
+  const verifiedStatus = await community.handle("status", pilotIdentity, {});
+  assert.equal(verifiedStatus.verified, true);
+  assert.equal(verifiedStatus.role, null, "Non-founder must still pick a role after OTP");
   assert.equal(
     db.store.get("COMMUNITY#AWS-GLITCH#OTP||sub-pilot").hash,
     undefined,

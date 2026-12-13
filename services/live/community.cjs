@@ -18,6 +18,16 @@ const emailAddress = (value) =>
   String(value || "")
     .trim()
     .toLowerCase();
+const maskEmailAddress = (value) => {
+  const clean = emailAddress(value);
+  const at = clean.indexOf("@");
+  if (at <= 0) return "***";
+  const local = clean.slice(0, at);
+  const domain = clean.slice(at + 1);
+  const prefix = local.length >= 2 ? local.slice(0, 2) : local.slice(0, 1);
+  const suffix = local.length >= 5 ? local.slice(-1) : "";
+  return `${prefix}***${suffix}@${domain}`;
+};
 
 function createCommunity({
   db,
@@ -26,6 +36,7 @@ function createCommunity({
   otpSecret,
   founderEmail,
   autoVerifyFounder = false,
+  hasGroupRecords,
   namespace = CLUB,
   clock = Date.now,
 }) {
@@ -198,7 +209,12 @@ function createCommunity({
           previous,
         ),
       ]);
-      return { sent: true, expiresAt };
+      return {
+        sent: true,
+        expiresAt,
+        cooldownSeconds: 60,
+        maskedEmail: maskEmailAddress(user.email),
+      };
     }
     if (
       !challenge?.hash ||
@@ -326,7 +342,30 @@ function createCommunity({
         profile = rows.get("USER#" + user.sub);
         verified = profile?.email === user.email;
       }
-      if (!verified) return { verified: false, email: user.email };
+      if (!verified) {
+        const otpKey = { PK: namespace + "#OTP", SK: user.sub };
+        const challenge = await get(otpKey);
+        const now = clock();
+        const otpCooldownSeconds = challenge?.sentAt
+          ? Math.max(0, Math.ceil((challenge.sentAt + 60_000 - now) / 1000))
+          : 0;
+        const hasActiveCode = Boolean(
+          challenge?.hash &&
+            challenge.email === user.email &&
+            challenge.expires > now &&
+            (challenge.attempts || 0) < 5,
+        );
+        return {
+          verified: false,
+          email: user.email,
+          maskedEmail: maskEmailAddress(user.email),
+          otpCooldownSeconds,
+          hasActiveCode,
+          otpExpiresAt: hasActiveCode
+            ? new Date(challenge.expires).toISOString()
+            : null,
+        };
+      }
       const leadFor = (group) => {
         const list = Array.isArray(group.managers) ? group.managers : [];
         const preferred =
@@ -355,6 +394,8 @@ function createCommunity({
             name: group.name,
             description: group.description,
             archived: group.archived,
+            archivedAt: group.archivedAt || "",
+            archiveReason: group.archiveReason || "",
             allowed,
             manager,
             leadManager: leadFor(group),
@@ -616,6 +657,8 @@ function createCommunity({
           name: a.group.name,
           description: a.group.description,
           archived: a.group.archived,
+          archivedAt: a.group.archivedAt || "",
+          archiveReason: a.group.archiveReason || "",
           leadManager: leadId
             ? {
                 sub: leadId,
@@ -631,7 +674,7 @@ function createCommunity({
     } else {
       const { group } = access(snapshot, user, groupId, {
         manage: true,
-        write: op !== "manage-group",
+        write: !["manage-group", "archive-group", "delete-group"].includes(op),
       });
       if (op === "decide") {
         const req = rows.get("REQUEST#" + groupId + "#" + body.sub);
@@ -699,6 +742,68 @@ function createCommunity({
               ]
             : []),
         );
+      } else if (op === "archive-group") {
+        const nextArchived =
+          body.archived === undefined ? true : Boolean(body.archived);
+        if (!nextArchived && !main)
+          fail(403, "Main Treasurer required to reopen an archived group");
+        if (Boolean(group.archived) === nextArchived)
+          fail(
+            409,
+            nextArchived
+              ? "Group is already archived"
+              : "Group is already active",
+          );
+        const reason =
+          optionalText(body.reason, 500) ||
+          (nextArchived
+            ? "Closed cleanly in read-only archive mode"
+            : "Reopened for active club use");
+        const memberRows = [...rows.values()].filter((r) =>
+          r.SK.startsWith("MEMBERSHIP#" + groupId + "#"),
+        );
+        const memberNotices = nextArchived
+          ? [...new Set(memberRows.map((r) => r.sub))]
+              .filter((sub) => sub !== user.sub)
+              .map((sub) =>
+                notice(
+                  sub,
+                  "GROUP_ARCHIVED",
+                  "Group archived: " + group.name,
+                  "Archived by " +
+                    user.email +
+                    " · Reason: " +
+                    reason +
+                    ". Past budgets, claims, receipts, and approval history remain preserved read-only for treasurers.",
+                ),
+              )
+          : [];
+        await save(
+          snapshot,
+          {
+            Put: {
+              TableName,
+              Item: {
+                ...group,
+                archived: nextArchived,
+                archivedAt: nextArchived ? stamp() : "",
+                archivedBy: nextArchived ? user.sub : "",
+                archiveReason: nextArchived ? reason : "",
+              },
+            },
+          },
+          ...memberNotices,
+          audit(
+            user.sub,
+            (nextArchived ? "Group archived: " : "Group reopened: ") +
+              group.name +
+              " (" +
+              reason +
+              ")",
+            groupId,
+            memberRows.map((r) => r.sub).join(","),
+          ),
+        );
       } else if (op === "delete-group") {
         const reason = text(body.reason, 500);
         const memberRows = [...rows.values()].filter((r) =>
@@ -707,36 +812,36 @@ function createCommunity({
         const requestRows = [...rows.values()].filter((r) =>
           r.SK.startsWith("REQUEST#" + groupId + "#"),
         );
-        const affectedSubs = new Set([
-          ...memberRows.map((r) => r.sub),
-          ...requestRows.map((r) => r.sub),
-          ...(group.managers || []),
-        ]);
+        const hasEventsOrReceipts =
+          typeof hasGroupRecords === "function"
+            ? await hasGroupRecords(groupId)
+            : false;
+        if (
+          memberRows.length > 0 ||
+          requestRows.length > 0 ||
+          hasEventsOrReceipts
+        )
+          fail(
+            409,
+            "Only empty groups with no events, claims, receipts, or memberships can be permanently deleted. Archive this group instead to preserve its records in read-only mode.",
+          );
+        const affectedSubs = new Set(group.managers || []);
         affectedSubs.delete(user.sub);
-        const deletions = [
-          del(key(groupKey(groupId))),
-          ...memberRows.map((r) => del(key(r.SK))),
-          ...requestRows.map((r) => del(key(r.SK))),
-        ];
         const memberNotices = [...affectedSubs].map((sub) =>
           notice(
             sub,
             "GROUP_DELETED",
-            "Group deleted: " + group.name,
-            "Deleted by " +
-              user.email +
-              " · Reason: " +
-              reason +
-              ". Your membership and pending requests for this group were closed.",
+            "Empty group deleted: " + group.name,
+            "Deleted by " + user.email + " · Reason: " + reason + ".",
           ),
         );
         await save(
           snapshot,
-          ...deletions,
+          del(key(groupKey(groupId))),
           ...memberNotices,
           audit(
             user.sub,
-            "Group deleted: " + group.name + " (" + reason + ")",
+            "Empty group deleted: " + group.name + " (" + reason + ")",
             groupId,
             [...affectedSubs].join(","),
           ),

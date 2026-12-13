@@ -12,7 +12,7 @@
 2. [Website Experience & End-to-End User Workflow](#2-website-experience--end-to-end-user-workflow)
 3. [System Architecture & Auth Topology](#3-system-architecture--auth-topology)
 4. [Backend Mechanism Functions & Transaction Flows](#4-backend-mechanism-functions--transaction-flows)
-   - [4.1 Community Onboarding, Role Guards & Gmail API / SES OTP Flow](#41-community-onboarding-role-guards--gmail-api--ses-otp-flow)
+   - [4.1 Community Onboarding, Role Guards & Gmail API OTP Flow](#41-community-onboarding-role-guards--gmail-api-otp-flow)
    - [4.2 Live Claim Lifecycle, SHA-256 Receipt Vault, Naive Bayes Ranking & Atomic Approvals](#42-live-claim-lifecycle-sha-256-receipt-vault-naive-bayes-ranking--atomic-approvals)
    - [4.3 Backend Function & API Route Reference](#43-backend-function--api-route-reference)
    - [4.4 DynamoDB Single-Table Key Schema](#44-dynamodb-single-table-key-schema)
@@ -40,19 +40,20 @@ The deployed Next.js frontend ([`apps/web`](apps/web)) exposes three distinct wo
 
 1. **Public Live AWS Judge Demo (`/` at `https://aws-glitch-treasury.vercel.app`)**
    - Protected by Cognito JWT authentication with a unified public judge password (**`CodeQuest#2026`**) across four isolated demo accounts: `treasurer`, `member`, `reviewer-a`, and `reviewer-b`.
-   - Includes a locked **How it works** modal (`HowItWorksModal.tsx`, setting `inert` on the background workspace while open) and dedicated URL-synced section pages (`Overview`, `Submit claim`, `Claims`, `Funding order`, `Review desk`, `Treasurer controls`, `Decision history`) so each section opens on its own page rather than stacking vertically.
+   - Pre-seeded with two ready events: **`Campus TechFest — Judge Demo`** (`recording-16a9ac8a552c49869c70c3f58c54e012`) and **`Campus TechFest — Fresh Replay`** (`replay-techfest-demo`), each with ₹3,000.00 available, all four judge accounts already assigned, and two ₹2,000.00 pending claims (**`Mandatory safety permit`** with **`safety-permit-receipt.pdf`** and **`Optional souvenir gifts`** with **`souvenir-gifts-receipt.pdf`**).
+   - Includes a **Copy demo link** button so judges can open the event directly to the Review Desk (`/?event=...&section=review&claim=...`) with zero setup, role-specific **Next action** banners (`Reply to clarification` / `Submit expense` for Members, `Review next claim` for Reviewers/Treasurers), a locked **How it works** modal (`HowItWorksModal.tsx`), and dedicated URL-synced section pages.
    - **Flow**:
-     - `treasurer` creates an event budget, assigns `member` / `reviewer-a` / `reviewer-b` in **Manage assigned accounts**, and can adjust budgets (blocked if reduced below committed spend).
-     - `member` submits claims with integer-paise amounts, purpose, optional deadline, and optional receipt (`<= 1 MiB`, PDF/PNG/JPEG), or replies to clarification requests with a replacement receipt.
-     - `reviewer-a` / `reviewer-b` / `treasurer` inspect **Event funding order** (ranked by [`priority.cjs`](services/live/priority.cjs)), open the **Treasurer Review Desk** (`GET /events/{eventId}/claims/{claimId}/review`), inspect the private S3 receipt, check **Exact file match** warnings and per-claim budget projections, and execute **Approve**, **Request clarification**, or **Reject**.
+     - `treasurer` uses **Manage assigned accounts** or creates a fresh event budget and adjusts allocations (blocked if reduced below committed spend).
+     - `member` sees supported file types (`PDF, PNG, JPG/JPEG, TXT`) and `1 MB` size limit upfront, previews/downloads the attached filename before submit, receives explicit save-status errors if an upload fails (`Your claim was not saved`), or replies to clarifications with a replacement receipt (`corrected-receipt.pdf`).
+     - `reviewer-a` / `reviewer-b` / `treasurer` inspect **Event funding order** (ranked by [`priority.cjs`](services/live/priority.cjs)), open the **Treasurer Review Desk** (`GET /events/{eventId}/claims/{claimId}/review`), inspect the private S3 receipt, check **Exact file match** warnings (e.g. **`safety-permit-receipt.pdf`** vs **`safety-permit-copy.pdf`**) and per-claim budget projections, and execute **Approve**, **Request clarification**, or **Reject**.
      - `treasurer` downloads **`event-closeout.csv`** (`GET /events/{eventId}/closeout`) containing strictly approved expenses with spreadsheet formula injection neutralized.
 
 2. **Authenticated Community Workspace (`/community/` at `https://aws-glitch-treasury.vercel.app/community/`)**
-   - Uses **Google OAuth 2.0 (PKCE) via Amazon Cognito** + automatic **6-digit email OTP verification** (valid for 10 minutes) delivered via **Gmail API (`gmail.send`)** from AWS Secrets Manager (`club-treasury-live/gmail-otp`) with explicit SES option. The configured founder (`CommunityFounderEmail`) is auto-verified (`autoVerifyFounder`) on first login as `Main Treasurer`.
-   - Implements the complete A–E club workflow across separate section pages: `Main Treasurer` club-wide oversight & lead Sub-Treasurer designation; `Sub-Treasurer` scoped group management + assigned join/transfer queues; `Member` profile updates (`displayName`, `department`, `bio`), `Sub-Treasurer` promotion applications, group discovery, join/transfer requests, and **Member notices & next actions** (including group deletion notifications to all connected members); plus group-scoped **Review Desk**, SHA-256 duplicate warnings, and **Event Closeout CSV**.
+   - Uses **Google OAuth 2.0 (PKCE) via Amazon Cognito** + automatic **6-digit email OTP verification** (valid for 10 minutes) delivered by **Gmail API (`users.messages.send` from `nirmalyaghosh2127@gmail.com`)** via AWS Secrets Manager (`club-treasury-live/gmail-otp`), with Amazon SES available only when explicitly configured (`CommunityOtpProvider=ses`, never silent fallback). Non-founder users see masked destination emails, explicit delivery states (`sending`, `sent`, `error`), and a 60-second resend countdown; the configured founder (`nirmalyaghosh2127@gmail.com`) auto-verifies (`autoVerifyFounder`) as `Main Treasurer`.
+   - Implements the complete A–E club workflow with one clear **Next action** card on every role's home screen (`Reply to clarification` / `Submit expense` for Members; `Review next claim` / `Handle join requests` for Sub-Treasurers; highest overspend-risk group / oldest unresolved item for Main Treasurer), **Archive group** as the default read-only way to close a group (permanent deletion reserved strictly for empty groups), plus group-scoped **Review Desk**, SHA-256 duplicate warnings, and **Event Closeout CSV**.
 
 3. **Offline Practice Simulation (`/` -> "Or open offline practice simulation")**
-   - Runs entirely in the browser (`judge` / `CodeQuestDemo`) as an instant zero-credential fallback clearly badged as `PUBLIC JUDGE DEMO · LOCAL SIMULATION`.
+   - Runs entirely in the browser (`judge` / `CodeQuestDemo`) using **`Mandatory safety permit`** and **`Optional souvenir gifts`** against a ₹3,000.00 budget as a zero-credential fallback clearly badged as `PUBLIC JUDGE DEMO · LOCAL SIMULATION`.
 
 4. **Mobile-First Responsive UX**
    - Configured with `viewport-fit=cover`, safe-area padding, `16px` mobile form inputs (preventing iOS auto-zoom), `>= 44px` touch targets, a single-row horizontally swipeable `.page-nav` pill bar on phones (`<= 680px`), adaptive 2-column metric grids (`<= 480px`), responsive `Review Desk` receipt & stats stacking, `92dvh` locked modal framing with horizontally scrollable reference tables, and `overflow-wrap: anywhere` for long email/UUID values.
@@ -80,13 +81,13 @@ flowchart TB
         HandleFn["handle(e, context)\nEvent & Claim State Machine"]
         CommFn["communityRequest + createCommunity\nOTP, Groups, Transfers & Club Guard"]
         PriorityFn["rankWork()\nNaive Bayes + Urgency + Tie-Break"]
-        OtpMail["OTP Delivery Router\nGmail API (gmail.send) or SES Fallback"]
+        OtpMail["OTP Delivery Router\nGmail API (gmail.send) Default\nExplicit-Only SES Option"]
     end
 
     subgraph Storage["Stateful Persistence (ap-southeast-2)"]
         DDB[("Amazon DynamoDB\nTable: club-treasury\nTransactWriteCommand")]
         S3[("Amazon S3 Private Bucket\naws-glitch-receipts-7d3ff1b61cce\nlive-demo/ Raw Bytes")]
-        GoogleMail["Gmail API / Amazon SES\n6-Digit Verification Codes"]
+        GoogleMail["Gmail API (nirmalyaghosh2127@gmail.com)\n6-Digit Verification Codes"]
     end
 
     User --> DemoUI
@@ -123,7 +124,7 @@ The live production deployment separates **public judge demo credentials** from 
 
 ## 4. Backend Mechanism Functions & Transaction Flows
 
-### 4.1 Community Onboarding, Role Guards & Gmail API / SES OTP Flow
+### 4.1 Community Onboarding, Role Guards & Gmail API OTP Flow
 
 [`services/live/community.cjs`](services/live/community.cjs) and [`services/live/handler.cjs`](services/live/handler.cjs) manage identity verification, email changes, role approvals, and group transfers without ever trusting client-supplied role flags.
 
@@ -230,7 +231,7 @@ flowchart TD
 |---|---|
 | `handle(e, context)` | Entrypoint for `/events/{eventId}/*`; enforces JWT access tokens for demo routes, blocks cross-access to `cw-*` community events, and routes mutations through optimistic `version` checks. |
 | `communityRequest(e, jwt, workspace)` | Enforces `COMMUNITY_CLIENT_ID` ID tokens, verifies group membership/manager permissions via `workspace.ledgerAccess()`, aggregates club event rollups, and proxies authorized ledger requests into `handle()` with `context.guard`. |
-| `createCommunity(...)` | Implements `status`, `send`, `verify`, `role`, `update-profile`, `request-role`, `assign-role`, `create-group`, `join`, `group`, `decide`, `remove`, `manage-group`, `delete-group`, and `dismiss-notice` with lead Sub-Treasurer resolution (`leadSub`), HMAC-SHA256 OTP challenges (`<= 5` sends/hr, 60s cooldown, `<= 5` attempts), and member action notices (`NOTICE#`). |
+| `createCommunity(...)` | Implements `status`, `send`, `verify`, `role`, `update-profile`, `request-role`, `assign-role`, `create-group`, `join`, `group`, `decide`, `remove`, `manage-group`, `archive-group`, `delete-group`, and `dismiss-notice` with lead Sub-Treasurer resolution (`leadSub`), masked destination emails + resend cooldowns (`<= 5` sends/hr, 60s cooldown, `<= 5` attempts), default read-only group archival, empty-only permanent deletion, and member notices (`NOTICE#`). |
 | `buildOtpMimeMessage()`, `loadGmailConfig()`, `sendOtpViaGmailApi()` & `createOtpSender()` | Builds sanitized plain-text emails (`Subject: Your Club Treasury verification code`, 6-digit OTP, 10m expiry, ignore notice), loads dedicated Gmail OAuth credentials from AWS Secrets Manager (`club-treasury-live/gmail-otp`), sends via Gmail API (`users.messages.send`), and never silently falls back to SES when `COMMUNITY_OTP_PROVIDER=gmail`. |
 | `saveReceipt()` & `exactMatches()` | Streams raw receipt bytes to private S3 (`<= 1 MiB`), computes SHA-256 server-side, writes `RECEIPTS#<group>` entries, atomically cleans up stale hashes on clarification resubmission, and detects identical-byte uploads across a group even when filenames differ. |
 | `rankWork(claims, remaining)` | Multinomial Naive Bayes text classifier (`essential` / `operational` / `optional`) + deadline urgency bonus (`+30`/`+20`/`+8`) without ever inspecting user identities, timestamps, or receipt contents. |
@@ -242,7 +243,7 @@ flowchart TD
   - `GET /events/{eventId}` (`_directory` lists accessible events), `POST /events/{eventId}/create`, `POST /events/{eventId}/access`, `POST /events/{eventId}/budget`, `GET /events/{eventId}/portfolio`, `GET /events/{eventId}/closeout`
   - `POST /events/{eventId}/claims`, `GET /events/{eventId}/claims/{claimId}/review`, `GET /events/{eventId}/claims/{claimId}/receipt`, `POST /events/{eventId}/claims/{claimId}/{approve|reject|clarify|reply}`
 - **Community Proxy Routes (Cognito `CommunityClient` ID Token)**:
-  - `GET|POST /community/{proxy+}` handling `status`, `send`, `verify`, `role`, `update-profile`, `request-role`, `assign-role`, `create-group`, `join`, `decide`, `remove`, `manage-group`, `delete-group`, `dismiss-notice`, `groups/{group}`, and `groups/{group}/events/{eventId}/...`
+  - `GET|POST /community/{proxy+}` handling `status`, `send`, `verify`, `role`, `update-profile`, `request-role`, `assign-role`, `create-group`, `join`, `decide`, `remove`, `manage-group`, `archive-group`, `delete-group`, `dismiss-notice`, `groups/{group}`, and `groups/{group}/events/{eventId}/...`
 
 ---
 
@@ -291,18 +292,18 @@ flowchart LR
 
 ### Path A: Public Live AWS Demo (`/` — Zero Setup, Real Sydney AWS)
 
-1. Open [https://aws-glitch-treasury.vercel.app](https://aws-glitch-treasury.vercel.app) and sign in using the unified public judge password **`CodeQuest#2026`** across four accounts: `treasurer`, `member`, `reviewer-a`, `reviewer-b` (or click **Or open offline practice simulation** for browser-only rehearsal).
-2. As **`treasurer`**: Create or select an event, add `member` and `reviewer-a, reviewer-b` under **Manage assigned accounts**, and review the live **Budget** card.
-3. As **`member`**: Submit a claim with purpose, optional deadline, and optional receipt (`<= 1 MiB`). Submit a second claim with the exact same file bytes under a different filename to trigger SHA-256 matching.
-4. As **`reviewer-a`** or **`treasurer`**: Click **Open Review Desk** to inspect the private receipt preview, **Exact file match** warning, and integer-paise **Budget preview** (`available`, `otherPending`, `projectedPaise`), then test **Request clarification**, **Reject**, or **Approve funding** (with duplicate acknowledgement).
-5. As **`treasurer`**: Click **Export approved expenses CSV** to download `event-closeout.csv` containing only approved items, then test **Adjust event budget** (confirms cuts below committed spend are rejected with `400`).
+1. Open [https://aws-glitch-treasury.vercel.app](https://aws-glitch-treasury.vercel.app) (pre-targeted to **`Campus TechFest — Judge Demo`**, `recording-16a9ac8a552c49869c70c3f58c54e012`) and sign in using the unified public judge password **`CodeQuest#2026`** across four pre-assigned accounts: `treasurer`, `member`, `reviewer-a`, `reviewer-b` (or click **Or open offline practice simulation** for browser-only rehearsal). Need a clean rerun? Switch the event selector to **`Campus TechFest — Fresh Replay`** (`replay-techfest-demo`).
+2. As **`treasurer`** or **`reviewer-a`**: Click **Copy demo link** in the header/overview bar to copy a shareable direct link (`?event=...&section=review&claim=...`) that opens straight into the **Treasurer Review Desk**, or click the role **Next action** card (`Review next claim`).
+3. As **`member`**: Inspect the upfront upload guidance (`PDF, PNG, JPG/JPEG, TXT`, max `1 MB`), attach **`safety-permit-receipt.pdf`** (preview/download it before submit), and submit a second claim with identical bytes named **`safety-permit-copy.pdf`** to trigger SHA-256 matching.
+4. As **`reviewer-a`** or **`treasurer`**: Open **Review Desk** on **`Mandatory safety permit`** (₹2,000.00 against ₹3,000.00 available -> projected `₹1,000.00`) vs **`Optional souvenir gifts`** (₹2,000.00), check the private S3 PDF receipt and **Exact file match** warnings, then test **Request clarification**, **Reject**, or **Approve funding**.
+5. As **`treasurer`**: Click **Export approved expenses CSV** to download `event-closeout.csv` containing only **`Mandatory safety permit`**, then test **Adjust event budget** (confirms cuts below committed spend are rejected with `400`).
 
 ### Path B: Authenticated Community Workspace (`/community/`)
 
-1. Sign in at [`/community/`](https://aws-glitch-treasury.vercel.app/community/) with Google. The configured founder skips OTP automatically; other users enter the 6-digit OTP delivered from the configured Gmail sender (`Gmail API`) or SES fallback. Approve a fictional member's join request for **Technical Events**.
-2. Upload the same fictional receipt twice under different filenames (`original.txt`, `renamed.txt`). Confirm the **Review Desk** highlights **Exact file match**, requires acknowledgement + reason on approval, and returns HTTP `403` if a **Cultural Events** reviewer attempts to read the claim, receipt, or warning.
-3. In a fresh **₹3,000** event with two **₹2,000** pending claims, confirm the preview reads `₹3,000.00 available. Approving this ₹2,000.00 claim would leave ₹1,000.00.`, fire both approvals concurrently, and verify **1 Approved**, **1 Pending**, **₹1,000.00 remaining**, and **1 approval audit entry**; retrying the approved request returns **`409`** with balance unchanged.
-4. Download **Export approved expenses CSV** and refresh the deployed page to verify persistence.
+1. Sign in at [`/community/`](https://aws-glitch-treasury.vercel.app/community/) with Google. The founder (`nirmalyaghosh2127@gmail.com`) skips OTP automatically; non-founder users see their masked destination email (`pi***t@gmail.com`), explicit Gmail API OTP status (`sending` / `sent` / `error`), and a 60-second resend countdown before entering the 6-digit code sent from `nirmalyaghosh2127@gmail.com`. Approve a fictional member's **Technical Events** group join request.
+2. Upload **`safety-permit-receipt.pdf`** and then upload the same file renamed to **`safety-permit-copy.pdf`**. Confirm the **Review Desk** highlights **Exact file match**, requires acknowledgement + reason on approval, and returns HTTP `403` if a **Cultural Events** reviewer attempts to read the claim, receipt, or warning.
+3. In a ₹3,000.00 event with **`Mandatory safety permit`** (₹2,000.00) and **`Optional souvenir gifts`** (₹2,000.00), confirm the preview reads `₹3,000.00 available. Approving this ₹2,000.00 claim would leave ₹1,000.00.`, fire both approvals concurrently, and verify **1 Approved**, **1 Pending**, **₹1,000.00 remaining**, and **1 approval audit entry**; retrying returns **`409`**.
+4. Download **Export approved expenses CSV** (`Mandatory safety permit` only) and refresh to confirm persistence. Close non-empty groups via **Archive group** (read-only access preserved for treasurers; permanent deletion returns `409` unless empty).
 
 ---
 

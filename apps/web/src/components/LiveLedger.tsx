@@ -7,10 +7,16 @@ import {
   EyeOff,
   ReceiptText,
   CheckCheck,
+  Copy,
+  Check,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, FormEvent } from "react";
 import { HowItWorksModal } from "@/components/HowItWorksModal";
 import { GitHubRepoLink } from "@/components/GitHubRepoLink";
+import {
+  ReceiptFileField,
+  encodeValidatedReceipt,
+} from "@/components/ReceiptFileField";
 const base = process.env.NEXT_PUBLIC_API_URL!;
 const client = process.env.NEXT_PUBLIC_COGNITO_CLIENT_ID!;
 const money = (n: number) =>
@@ -101,15 +107,6 @@ function receiptBlob(receipt: Receipt) {
     { type: receipt.type || "application/octet-stream" },
   );
 }
-async function encodeReceiptFile(file: File | null) {
-  if (!file?.size) return {};
-  if (file.size > 1048576) throw Error("Maximum receipt size is 1 MB");
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  return {
-    receipt: btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join("")),
-    receiptName: file.name,
-  };
-}
 export default function LiveLedger() {
   const [event, setEvent] = useState(""),
     [token, login] = useState(""),
@@ -128,6 +125,11 @@ export default function LiveLedger() {
   const [deskReceipt, setDeskReceipt] = useState<Receipt>();
   const [deskPreviewUrl, setDeskPreviewUrl] = useState("");
   const [howOpen, setHowOpen] = useState(false);
+  const [submitFile, setSubmitFile] = useState<File | null>(null);
+  const [replyFiles, setReplyFiles] = useState<Record<string, File | null>>({});
+  const [targetClaimId, setTargetClaimId] = useState("");
+  const [copiedLink, setCopiedLink] = useState(false);
+  const autoDeskRef = useRef("");
   type LiveSection =
     | "overview"
     | "claims"
@@ -157,7 +159,10 @@ export default function LiveLedger() {
   }, [howOpen]);
   useEffect(() => {
     const syncSection = () => {
-      const s = new URLSearchParams(location.search).get("section");
+      const params = new URLSearchParams(location.search);
+      const s = params.get("section");
+      const c = params.get("claim") || "";
+      if (c) setTargetClaimId(c);
       if (
         s === "overview" ||
         s === "claims" ||
@@ -327,6 +332,31 @@ export default function LiveLedger() {
     });
   }
   const pending = ledger?.claims.filter((c) => c.status === "Pending") || [];
+  const clarificationNeeded =
+    ledger?.claims.filter((c) => c.status === "Clarification requested") || [];
+  const topPriorityClaimId =
+    desk?.claim.id ||
+    ledger?.ranking?.[0]?.id ||
+    pending[0]?.id ||
+    ledger?.claims?.[0]?.id ||
+    "";
+  async function copyDemoLink(claimOverride?: string) {
+    if (typeof window === "undefined" || !event) return;
+    const url = new URL(location.origin + "/");
+    url.searchParams.set("event", event);
+    url.searchParams.set("section", "review");
+    const chosenClaim = claimOverride || topPriorityClaimId;
+    if (chosenClaim) url.searchParams.set("claim", chosenClaim);
+    const link = url.toString();
+    try {
+      await navigator.clipboard.writeText(link);
+      setCopiedLink(true);
+      say("Shareable Review Desk link copied: " + link);
+      setTimeout(() => setCopiedLink(false), 2500);
+    } catch {
+      say("Copy this Review Desk demo link: " + link);
+    }
+  }
   useEffect(() => {
     if (!ledger) return;
     if (ledger.role === "Member" && ["priorities", "review", "controls"].includes(section)) {
@@ -337,6 +367,21 @@ export default function LiveLedger() {
       navigateSection("overview", true);
     }
   }, [ledger, section, navigateSection]);
+  useEffect(() => {
+    if (!token || !ledger || ledger.role === "Member" || section !== "review")
+      return;
+    const preferredClaim =
+      (targetClaimId &&
+        ledger.claims.some((c) => c.id === targetClaimId) &&
+        targetClaimId) ||
+      ledger.ranking?.[0]?.id ||
+      ledger.claims?.[0]?.id;
+    if (!preferredClaim) return;
+    const key = event + ":" + preferredClaim;
+    if (desk?.claim.id === preferredClaim || autoDeskRef.current === key) return;
+    autoDeskRef.current = key;
+    void run(() => loadLiveDesk(event, preferredClaim));
+  }, [token, ledger, section, targetClaimId, event, desk?.claim.id]);
   async function mutate(
     path: string,
     fields: object,
@@ -442,7 +487,7 @@ export default function LiveLedger() {
               </div>
             </article>
           </div>
-          {["Mandatory safety permit", "Decorative banners"].map((title) => (
+          {["Mandatory safety permit", "Optional souvenir gifts"].map((title) => (
             <article className={winner === title ? "entry is-approved" : "entry"} key={title}>
               <div>
                 <b>{title}</b>
@@ -541,8 +586,17 @@ export default function LiveLedger() {
             <h2>Sign in to Club Treasury</h2>
             <p>
               Enter your demo username and the single public judge password to
-              test the live AWS ledger across roles.
+              open the pre-seeded ₹3,000 live AWS event and reach the Review
+              Desk with zero setup.
             </p>
+            {event && (
+              <p className="guide-hint">
+                Target event ready: <code>{event}</code> (judge accounts{" "}
+                <code>treasurer</code>, <code>member</code>,{" "}
+                <code>reviewer-a</code>, <code>reviewer-b</code> already
+                assigned; ₹3,000 available with two ₹2,000 pending claims).
+              </p>
+            )}
             <div className="role-pills">
               {[
                 ["treasurer", "Treasurer"],
@@ -682,6 +736,14 @@ export default function LiveLedger() {
               </select>
             </label>
             <button
+              type="button"
+              disabled={busy || !event}
+              onClick={() => void copyDemoLink()}
+            >
+              {copiedLink ? <Check size={16} /> : <Copy size={16} />}
+              {copiedLink ? "Demo link copied!" : "Copy demo link"}
+            </button>
+            <button
               disabled={busy}
               onClick={() =>
                 run(async () => {
@@ -789,6 +851,111 @@ export default function LiveLedger() {
                 <section className="section-page" key="overview">
                   <div className="section-page-head">
                     <h2>{ledger.budget.name} · Budget overview</h2>
+                    <button
+                      type="button"
+                      disabled={busy || !event}
+                      onClick={() => void copyDemoLink()}
+                    >
+                      {copiedLink ? <Check size={16} /> : <Copy size={16} />}
+                      {copiedLink ? "Demo link copied!" : "Copy demo link"}
+                    </button>
+                  </div>
+                  <div className="next-action-card">
+                    <div>
+                      <small>NEXT ACTION FOR {ledger.role.toUpperCase()}</small>
+                      {ledger.role === "Member" ? (
+                        clarificationNeeded.length > 0 ? (
+                          <>
+                            <h3>Reply to clarification</h3>
+                            <p>
+                              <b>{clarificationNeeded[0].title}</b> needs your
+                              response
+                              {clarificationNeeded[0].reason
+                                ? `: "${clarificationNeeded[0].reason}"`
+                                : "."}
+                            </p>
+                          </>
+                        ) : (
+                          <>
+                            <h3>Submit expense</h3>
+                            <p>
+                              {money(ledger.budget.remainingPaise)} remaining in{" "}
+                              {ledger.budget.name}. Upload a PDF, PNG, JPG, or
+                              TXT receipt up to 1 MB.
+                            </p>
+                          </>
+                        )
+                      ) : topPriorityClaimId && pending.length > 0 ? (
+                        <>
+                          <h3>Review next claim</h3>
+                          <p>
+                            <b>
+                              {ledger.ranking[0]?.title || pending[0]?.title}
+                            </b>{" "}
+                            (
+                            {money(
+                              ledger.ranking[0]?.amountPaise ||
+                                pending[0]?.amountPaise ||
+                                0,
+                            )}
+                            ) is waiting against{" "}
+                            {money(ledger.budget.remainingPaise)} available.
+                          </p>
+                        </>
+                      ) : (
+                        <>
+                          <h3>All claims reviewed</h3>
+                          <p>
+                            No pending claims remain in {ledger.budget.name}.
+                            {ledger.role === "Treasurer"
+                              ? " Export Closeout CSV or switch to the fresh replay event."
+                              : " Inspect decision history or switch events."}
+                          </p>
+                        </>
+                      )}
+                    </div>
+                    <div className="tools">
+                      {ledger.role === "Member" ? (
+                        clarificationNeeded.length > 0 ? (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => navigateSection("claims")}
+                          >
+                            Reply to clarification
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => navigateSection("submit")}
+                          >
+                            Submit expense
+                          </button>
+                        )
+                      ) : topPriorityClaimId && pending.length > 0 ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            run(async () => {
+                              await loadLiveDesk(event, topPriorityClaimId);
+                              navigateSection("review");
+                            })
+                          }
+                        >
+                          Open Review Desk
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => navigateSection("claims")}
+                        >
+                          View claims
+                        </button>
+                      )}
+                    </div>
                   </div>
                   <div className="metrics">
                     {[
@@ -1342,21 +1509,33 @@ export default function LiveLedger() {
                       const form = e.currentTarget,
                         f = new FormData(form);
                       void run(async () => {
-                        const file = f.get("receipt") as File;
-                        const receiptFields = await encodeReceiptFile(file);
-                        await request("/claims", {
-                          title: f.get("title"),
-                          purpose: f.get("purpose"),
-                          deadline: f.get("deadline"),
-                          amountPaise: Math.round(
-                            Number(f.get("amount")) * 100,
-                          ),
-                          ...receiptFields,
-                        });
-                        set(await request());
-                        form.reset();
-                        say("Claim submitted");
-                        navigateSection("claims");
+                        try {
+                          const receiptFields = await encodeValidatedReceipt(
+                            submitFile,
+                            "claim",
+                          );
+                          await request("/claims", {
+                            title: f.get("title"),
+                            purpose: f.get("purpose"),
+                            deadline: f.get("deadline"),
+                            amountPaise: Math.round(
+                              Number(f.get("amount")) * 100,
+                            ),
+                            ...receiptFields,
+                          });
+                          set(await request());
+                          form.reset();
+                          setSubmitFile(null);
+                          say("Claim submitted and saved.");
+                          navigateSection("claims");
+                        } catch (err) {
+                          const baseMsg = (err as Error).message;
+                          throw Error(
+                            /not saved/i.test(baseMsg)
+                              ? baseMsg
+                              : `${baseMsg} Your claim was not saved — check the form or receipt and try again.`,
+                          );
+                        }
                       });
                     }}
                   >
@@ -1369,7 +1548,12 @@ export default function LiveLedger() {
                     </p>
                     <label>
                       Description
-                      <input name="title" required maxLength={100} />
+                      <input
+                        name="title"
+                        required
+                        maxLength={100}
+                        placeholder="e.g., Mandatory safety permit"
+                      />
                     </label>
                     <label>
                       Work purpose
@@ -1394,10 +1578,14 @@ export default function LiveLedger() {
                         step=".01"
                       />
                     </label>
-                    <label>
-                      Fictional receipt (optional, 1 MB)
-                      <input name="receipt" type="file" />
-                    </label>
+                    <ReceiptFileField
+                      label="Fictional receipt (optional)"
+                      inputName="receipt"
+                      disabled={busy}
+                      contextLabel="claim"
+                      file={submitFile}
+                      onChange={setSubmitFile}
+                    />
                     <button disabled={busy}>Submit claim</button>
                   </form>
                 </section>
@@ -1473,16 +1661,28 @@ export default function LiveLedger() {
                               try {
                                 const extraReceipt =
                                   op === "reply"
-                                    ? await encodeReceiptFile(
-                                        f.get("file") as File | null,
+                                    ? await encodeValidatedReceipt(
+                                        replyFiles[c.id] || null,
+                                        "clarification reply",
                                       )
                                     : {};
                                 await mutate("/claims/" + c.id + "/" + op, {
                                   reason: f.get("reason"),
                                   ...extraReceipt,
                                 });
+                                if (op === "reply") {
+                                  setReplyFiles((prev) => ({
+                                    ...prev,
+                                    [c.id]: null,
+                                  }));
+                                }
                               } catch (err) {
-                                say((err as Error).message);
+                                const baseMsg = (err as Error).message;
+                                say(
+                                  /not saved/i.test(baseMsg)
+                                    ? baseMsg
+                                    : `${baseMsg} Your clarification reply was not saved — fix or remove the attachment and try again.`,
+                                );
                               }
                             })();
                         }}
@@ -1495,10 +1695,19 @@ export default function LiveLedger() {
                         </label>
                         {ledger.role === "Member" ? (
                           <>
-                            <label>
-                              Corrected receipt (optional)
-                              <input name="file" type="file" />
-                            </label>
+                            <ReceiptFileField
+                              label="Corrected receipt (optional)"
+                              inputName="file"
+                              disabled={busy}
+                              contextLabel="clarification reply"
+                              file={replyFiles[c.id] || null}
+                              onChange={(nextFile) =>
+                                setReplyFiles((prev) => ({
+                                  ...prev,
+                                  [c.id]: nextFile,
+                                }))
+                              }
+                            />
                             <button value="reply" disabled={busy}>
                               Send clarification
                             </button>

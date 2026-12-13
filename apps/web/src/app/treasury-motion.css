@@ -1417,6 +1417,191 @@ iframe.desk-receipt {
   to { opacity: 1; transform: scale(1) translateY(0); }
 }
 
+/* Role Next Action Hero Card */
+.next-action-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 18px 20px;
+  margin-bottom: 18px;
+  border-radius: 16px;
+  background:
+    linear-gradient(135deg, rgba(16, 185, 129, 0.16), rgba(6, 78, 59, 0.28)),
+    rgba(6, 22, 18, 0.85);
+  border: 1px solid rgba(52, 211, 153, 0.42);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.next-action-card.is-risk {
+  background:
+    linear-gradient(135deg, rgba(245, 158, 11, 0.16), rgba(120, 53, 15, 0.28)),
+    rgba(22, 16, 8, 0.88);
+  border-color: rgba(251, 191, 36, 0.46);
+}
+
+.next-action-card > div:first-child {
+  flex: 1 1 280px;
+}
+
+.next-action-card small {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: #6ee7b7;
+}
+
+.next-action-card.is-risk small {
+  color: #fcd34d;
+}
+
+.next-action-card h3 {
+  margin: 4px 0 6px;
+  font-size: 19px;
+  color: #f0fdf7;
+}
+
+.next-action-card p {
+  margin: 0;
+  color: #cfe9dd;
+  font-size: 14px;
+}
+
+.next-action-card .tools {
+  margin: 0;
+}
+
+/* OTP Status & Resend Panel */
+.otp-panel {
+  padding: 22px;
+  border-radius: 18px;
+  background: rgba(8, 25, 20, 0.78);
+  border: 1px solid rgba(110, 231, 183, 0.22);
+}
+
+.otp-status-box {
+  margin: 14px 0;
+  padding: 13px 16px;
+  border-radius: 12px;
+  border: 1px solid rgba(110, 231, 183, 0.28);
+  background: rgba(16, 185, 129, 0.1);
+  color: #d1fae5;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.otp-status-box.is-sending {
+  border-color: rgba(96, 165, 250, 0.45);
+  background: rgba(30, 58, 138, 0.28);
+  color: #dbeafe;
+}
+
+.otp-status-box.is-sent {
+  border-color: rgba(52, 211, 153, 0.48);
+  background: rgba(6, 78, 59, 0.45);
+  color: #a7f3d0;
+}
+
+.otp-status-box.is-error {
+  border-color: rgba(248, 113, 113, 0.5);
+  background: rgba(127, 29, 29, 0.35);
+  color: #fecaca;
+}
+
+/* Archived Read-Only Banner */
+.archive-banner {
+  margin-bottom: 16px;
+  padding: 14px 18px;
+  border-radius: 14px;
+  border: 1px solid rgba(251, 191, 36, 0.42);
+  background: rgba(120, 53, 15, 0.24);
+  color: #fef3c7;
+}
+
+.archive-banner b {
+  color: #fde68a;
+}
+
+/* Shared Receipt Upload & Preview Field */
+.receipt-upload-field {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.receipt-rules {
+  display: block;
+  margin: 4px 0 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: #9ecbb8;
+}
+
+.receipt-attached-box {
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(52, 211, 153, 0.34);
+  background: rgba(6, 26, 20, 0.85);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.receipt-attached-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.receipt-attached-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: #d1fae5;
+  font-size: 13.5px;
+  overflow-wrap: anywhere;
+}
+
+.receipt-attached-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.receipt-download-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 13px;
+  min-height: 36px;
+  border-radius: 10px;
+  border: 1px solid rgba(110, 231, 183, 0.28);
+  background: rgba(16, 185, 129, 0.14);
+  color: #d1fae5;
+  font-size: 13px;
+  font-weight: 650;
+  text-decoration: none;
+  transition: background-color 0.2s, border-color 0.2s;
+}
+
+.receipt-download-btn:hover {
+  background: rgba(16, 185, 129, 0.25);
+  border-color: rgba(110, 231, 183, 0.55);
+}
+
+.receipt-preview-frame {
+  border-top: 1px solid rgba(110, 231, 183, 0.16);
+  padding-top: 10px;
+}
+
 /* Responsive Mobile & Tablet Adjustments */
 @media (max-width: 820px) {
   .live input,
