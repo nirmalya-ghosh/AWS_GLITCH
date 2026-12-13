@@ -13,6 +13,14 @@ export const metadata: Metadata = {
   title: 'Club Treasury — Campus Financial Command Center',
   description:
     'Serverless campus club financial ledger, receipt integrity auditor, and immutable approval workflow.',
+  icons: {
+    icon: [
+      { url: '/icon.svg', type: 'image/svg+xml' },
+      { url: '/favicon.ico', sizes: '32x32' },
+    ],
+    shortcut: '/favicon.ico',
+    apple: [{ url: '/apple-touch-icon.png', sizes: '180x180', type: 'image/png' }],
+  },
 };
 
 export default function RootLayout({
