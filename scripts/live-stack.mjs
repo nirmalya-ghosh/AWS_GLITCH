@@ -268,7 +268,7 @@ writeFileSync(
       GoogleClientSecret: { Type: "String", Default: "", NoEcho: true },
       CommunityDomainPrefix: {
         Type: "String",
-        Default: "aws-glitch-treasury-community",
+        Default: "glitch-treasury-community",
       },
       CommunitySender: { Type: "String", Default: "" },
       CommunityFounderEmail: { Type: "String", Default: "" },
