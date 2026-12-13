@@ -54,10 +54,13 @@ type Audit = {
   action: string;
   timestamp: string;
   reason?: string;
+  reviewerEmail?: string;
   actor?: string;
   approver?: string;
   affected?: string;
   claimId?: string;
+  acknowledgedDuplicate?: boolean;
+  matchedClaimIds?: string[];
 };
 type Summary = {
   id: string;
@@ -67,6 +70,12 @@ type Summary = {
   claimCount: number;
   pendingPaise: number;
   oldestPending?: string;
+  unresolved: {
+    id: string;
+    title: string;
+    status: string;
+    createdAt?: string;
+  }[];
   spendingByCategory: { name: string; amountPaise: number }[];
 };
 type Claim = {
@@ -76,6 +85,65 @@ type Claim = {
   status: string;
   reason?: string;
   receiptKey?: string;
+  purpose?: string;
+  category?: string;
+  deadline?: string;
+};
+type ReviewDesk = {
+  claim: Claim;
+  version: number;
+  allocatedPaise: number;
+  approvedPaise: number;
+  pendingPaise: number;
+  availablePaise: number;
+  otherPendingPaise: number;
+  projectedPaise: number | null;
+  eligible: boolean;
+  receiptCheckStatus?: "NO_RECEIPT" | "CHECKED" | "UNCHECKED_LEGACY";
+  uncheckedReceiptsCount?: number;
+  matches: {
+    claimId: string;
+    eventId: string;
+    title: string;
+    submittedAt: string;
+  }[];
+  audit: Audit[];
+};
+type Receipt = { data: string; type?: string; name?: string };
+async function receiptData(file: File | null) {
+  if (!file?.size) return {};
+  if (file.size > 1048576) throw Error("Receipt exceeds 1 MiB");
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  return {
+    receipt: btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join("")),
+    receiptName: file.name,
+  };
+}
+function download(data: Blob, name: string) {
+  const url = URL.createObjectURL(data);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+function fileBlob(receipt: Receipt) {
+  return new Blob(
+    [Uint8Array.from(atob(receipt.data), (c) => c.charCodeAt(0))],
+    { type: receipt.type || "application/octet-stream" },
+  );
+}
+const ageLabel = (date?: string) => {
+  if (!date) return "Age unavailable";
+  const hours = Math.max(
+    0,
+    Math.floor((Date.now() - Date.parse(date)) / 3600000),
+  );
+  return hours >= 24
+    ? Math.floor(hours / 24) + " days waiting"
+    : hours
+      ? hours + " hours waiting"
+      : "Under an hour";
 };
 type Ledger = {
   role: string;
@@ -123,9 +191,14 @@ async function request<T>(
   });
   const result = await response.json();
   if (response.status === 401)
-    throw Error("Session expired. Sign in with Google again.");
+    throw Object.assign(Error("Session expired. Sign in with Google again."), {
+      status: 401,
+    });
   if (!response.ok)
-    throw Error(result.error || result.message || "Workspace request failed.");
+    throw Object.assign(
+      Error(result.error || result.message || "Workspace request failed."),
+      { status: response.status },
+    );
   return result as T;
 }
 function Form({
@@ -309,7 +382,31 @@ export default function Community() {
         new URLSearchParams({ client_id: client!, logout_uri: callback() }),
     );
   }
+  const [desk, setDesk] = useState<ReviewDesk>();
+  const [deskReceipt, setDeskReceipt] = useState<Receipt>();
+  const [previewUrl, setPreviewUrl] = useState("");
+  useEffect(() => {
+    setPreviewUrl("");
+    if (
+      !deskReceipt ||
+      !["image/png", "image/jpeg", "application/pdf"].includes(
+        deskReceipt.type || "",
+      )
+    )
+      return;
+    const url = URL.createObjectURL(fileBlob(deskReceipt));
+    setPreviewUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [deskReceipt]);
+  useEffect(() => {
+    if (desk && ledger)
+      document
+        .getElementById("review-desk")
+        ?.scrollIntoView({ block: "start" });
+  }, [desk?.claim.id, ledger?.budget.name]);
   function pick(id: string) {
+    setDesk(undefined);
+    setDeskReceipt(undefined);
     setGroupData(undefined);
     setEvents([]);
     setLedger(undefined);
@@ -323,23 +420,76 @@ export default function Community() {
       setMessage("Workspace updated.");
     });
   }
+  async function loadDesk(target: string, id: string) {
+    const data = await request<ReviewDesk>(
+      token,
+      target + "/claims/" + id + "/review",
+    );
+    setDesk(data);
+    setDeskReceipt(undefined);
+    if (data.claim.receiptKey)
+      setDeskReceipt(
+        await request<Receipt>(token, target + "/claims/" + id + "/receipt"),
+      );
+  }
+  function openDesk(group: string, event: string, claim: string) {
+    const target = "groups/" + group + "/events/" + event;
+    if (group !== groupId) pick(group);
+    if (group !== groupId || event !== eventId) {
+      setLedger(undefined);
+      setEvent(event);
+    }
+    void run(() => loadDesk(target, claim));
+  }
   function review(
     id: string,
     action: string,
-    reason: FormDataEntryValue | null,
+    form: FormData,
+    version = ledger?.budget.version,
   ) {
     void run(async () => {
-      setLedger(
-        await request<Ledger>(
-          token,
-          eventBase + "/claims/" + id + "/" + action,
-          { version: ledger?.budget.version, reason },
-        ),
-      );
-      await update(token);
-      setMessage("Decision saved.");
+      try {
+        setLedger(
+          await request<Ledger>(
+            token,
+            eventBase + "/claims/" + id + "/" + action,
+            {
+              version,
+              reason: form.get("reason"),
+              acknowledgeDuplicate: form.get("acknowledge") === "on",
+              ...(await receiptData(form.get("file") as File | null)),
+            },
+          ),
+        );
+        if (desk?.claim.id === id) await loadDesk(eventBase, id);
+        await update(token);
+        setMessage("Decision saved.");
+      } catch (err) {
+        if ((err as { status?: number }).status === 409) {
+          try {
+            setLedger(await request<Ledger>(token, eventBase));
+            if (desk?.claim.id === id) await loadDesk(eventBase, id);
+            await update(token);
+          } catch {}
+        }
+        throw err;
+      }
     });
   }
+  const unresolved = club
+    .flatMap(({ group, events }) =>
+      events.flatMap((event) =>
+        (event.unresolved || []).map((claim) => ({ group, event, claim })),
+      ),
+    )
+    .sort((a, b) =>
+      (a.claim.createdAt || "~").localeCompare(b.claim.createdAt || "~"),
+    )
+    .slice(0, 12);
+  const pendingRoles =
+    profile?.accounts?.filter((a) => a.roleRequest === "Sub-Treasurer") || [];
+  const pendingMemberships =
+    profile?.requests?.filter((r) => r.status === "Pending") || [];
   const main = profile?.role === "Main Treasurer",
     staff = main || profile?.role === "Sub-Treasurer";
   return (
@@ -460,40 +610,141 @@ export default function Community() {
               <section>
                 <h2>Club oversight</h2>
                 <div className="workspace-cards">
-                  {club.map(({ group: g, events: list }) => (
-                    <article key={g.id}>
-                      <h3>
-                        {g.name}
-                        {g.archived ? " (archived)" : ""}
-                      </h3>
-                      <p>
-                        {list.length} events ·{" "}
-                        {money(
-                          list.reduce((sum, e) => sum + e.remainingPaise, 0),
-                        )}{" "}
-                        available
+                  <article>
+                    <h3>Action queue</h3>
+                    {pendingRoles.length === 0 &&
+                      pendingMemberships.length === 0 && (
+                        <p>No requests waiting for review.</p>
+                      )}
+                    {pendingRoles.map((account) => (
+                      <p key={account.sub}>
+                        <a
+                          href="#role-approvals"
+                          onClick={() => {
+                            const details = document.getElementById(
+                              "role-approvals",
+                            ) as HTMLDetailsElement | null;
+                            if (details) details.open = true;
+                          }}
+                        >
+                          {account.email} · Sub-Treasurer request
+                        </a>
                       </p>
-                      <p>
-                        {money(
-                          list.reduce((sum, e) => sum + e.pendingPaise, 0),
-                        )}{" "}
-                        outstanding
+                    ))}
+                    {pendingMemberships.map((r) => (
+                      <p key={r.SK}>
+                        <button
+                          disabled={busy}
+                          onClick={() => {
+                            pick(r.group);
+                            setTimeout(
+                              () =>
+                                document
+                                  .getElementById("membership-requests")
+                                  ?.scrollIntoView(),
+                              400,
+                            );
+                          }}
+                        >
+                          {r.source ? "Transfer" : "Join"} ·{" "}
+                          {profile.groups?.find((g) => g.id === r.group)
+                            ?.name || "Group"}
+                        </button>{" "}
+                        {r.email} · {ageLabel(r.timestamp)}
                       </p>
-                      {list
-                        .filter(
-                          (e) =>
-                            e.budgetPaise > 0 &&
-                            e.remainingPaise / e.budgetPaise <= 0.2,
-                        )
-                        .map((e) => (
-                          <p key={e.id}>
-                            {e.name} is at or above 80% of budget.
-                          </p>
-                        ))}
-                    </article>
-                  ))}
+                    ))}
+                  </article>
+                  <article>
+                    <h3>Oldest unresolved claims</h3>
+                    {unresolved.length === 0 && <p>No unresolved claims.</p>}
+                    {unresolved.map(({ group, event, claim }) => (
+                      <p key={claim.id}>
+                        <button
+                          disabled={busy}
+                          onClick={() => openDesk(group.id, event.id, claim.id)}
+                        >
+                          {claim.title}
+                        </button>{" "}
+                        · {group.name} · {claim.status} ·{" "}
+                        {ageLabel(claim.createdAt)}
+                      </p>
+                    ))}
+                  </article>
                 </div>
-                <details>
+                <div className="workspace-cards">
+                  {club.map(({ group: g, events: list }) => {
+                    const totals = list.reduce(
+                      (t, e) => ({
+                        allocated: t.allocated + e.budgetPaise,
+                        available: t.available + e.remainingPaise,
+                        pending: t.pending + e.pendingPaise,
+                      }),
+                      { allocated: 0, available: 0, pending: 0 },
+                    );
+                    return (
+                      <article key={g.id}>
+                        <h3>
+                          {g.name}
+                          {g.archived ? " (archived)" : ""}
+                        </h3>
+                        <p>
+                          {list.length} events ·{" "}
+                          {money(
+                            list.reduce((sum, e) => sum + e.remainingPaise, 0),
+                          )}{" "}
+                          available
+                        </p>
+                        <p>
+                          {money(
+                            list.reduce((sum, e) => sum + e.pendingPaise, 0),
+                          )}{" "}
+                          outstanding
+                        </p>
+                        <dl className="desk-stats">
+                          <div>
+                            <dt>Allocated</dt>
+                            <dd>{money(totals.allocated)}</dd>
+                          </div>
+                          <div>
+                            <dt>Approved</dt>
+                            <dd>
+                              {money(totals.allocated - totals.available)}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt>Pending</dt>
+                            <dd>{money(totals.pending)}</dd>
+                          </div>
+                          <div>
+                            <dt>Available</dt>
+                            <dd>{money(totals.available)}</dd>
+                          </div>
+                        </dl>
+                        {totals.pending > totals.available && (
+                          <p className="desk-warning">
+                            Forecast based on pending claims:{" "}
+                            {money(totals.pending - totals.available)} short.
+                          </p>
+                        )}
+                        <button disabled={busy} onClick={() => pick(g.id)}>
+                          Open group ledgers
+                        </button>
+                        {list
+                          .filter(
+                            (e) =>
+                              e.budgetPaise > 0 &&
+                              e.remainingPaise / e.budgetPaise <= 0.2,
+                          )
+                          .map((e) => (
+                            <p key={e.id}>
+                              {e.name} is at or above 80% of budget.
+                            </p>
+                          ))}
+                      </article>
+                    );
+                  })}
+                </div>
+                <details id="role-approvals">
                   <summary>Role approvals and changes</summary>
                   {profile.accounts
                     ?.filter((a) => a.sub !== profile.sub)
@@ -695,7 +946,7 @@ export default function Community() {
                 )}
                 {group.manager && (
                   <>
-                    <details>
+                    <details id="membership-requests" open>
                       <summary>Membership requests</summary>
                       {profile.requests?.filter(
                         (r) => r.group === groupId && r.status === "Pending",
@@ -832,6 +1083,8 @@ export default function Community() {
                         disabled={busy}
                         onClick={() => {
                           if (eventId !== event.id) {
+                            setDesk(undefined);
+                            setDeskReceipt(undefined);
                             setLedger(undefined);
                             setEvent(event.id);
                           }
@@ -882,20 +1135,6 @@ export default function Community() {
                   <Form
                     submit={(f) =>
                       void run(async () => {
-                        const file = f.get("file") as File;
-                        let receipt;
-                        if (file?.size) {
-                          if (file.size > 1048576)
-                            throw Error("Receipt exceeds 1 MiB");
-                          const bytes = new Uint8Array(
-                            await file.arrayBuffer(),
-                          );
-                          receipt = btoa(
-                            Array.from(bytes, (b) =>
-                              String.fromCharCode(b),
-                            ).join(""),
-                          );
-                        }
                         setLedger(
                           await request<Ledger>(token, eventBase + "/claims", {
                             title: f.get("title"),
@@ -903,7 +1142,9 @@ export default function Community() {
                             category: f.get("category"),
                             deadline: f.get("deadline"),
                             purpose: f.get("purpose"),
-                            receipt,
+                            ...(await receiptData(
+                              f.get("file") as File | null,
+                            )),
                           }),
                         );
                         await update(token);
@@ -1004,6 +1245,249 @@ export default function Community() {
                     )}
                   </>
                 )}
+                {group?.manager && (
+                  <div className="tools">
+                    <button
+                      disabled={busy}
+                      onClick={() =>
+                        run(async () => {
+                          const { csv } = await request<{ csv: string }>(
+                            token,
+                            eventBase + "/closeout",
+                          );
+                          download(
+                            new Blob(["\uFEFF", csv], {
+                              type: "text/csv;charset=utf-8",
+                            }),
+                            "event-closeout.csv",
+                          );
+                        })
+                      }
+                    >
+                      Export approved expenses CSV
+                    </button>
+                  </div>
+                )}
+                {desk && group?.manager && (
+                  <section
+                    className="review-desk"
+                    id="review-desk"
+                    aria-label="Treasurer Review Desk"
+                  >
+                    <div className="tools">
+                      <div>
+                        <small>TREASURER REVIEW DESK</small>
+                        <h2>{desk.claim.title}</h2>
+                        <p>
+                          {desk.claim.status} · {money(desk.claim.amountPaise)}
+                          {desk.claim.category
+                            ? " · " + desk.claim.category
+                            : ""}
+                          {desk.claim.deadline
+                            ? " · Due " + desk.claim.deadline
+                            : ""}
+                        </p>
+                        {desk.claim.purpose && <p>{desk.claim.purpose}</p>}
+                      </div>
+                      <div className="tools">
+                        <button
+                          disabled={busy}
+                          onClick={() =>
+                            run(() => loadDesk(eventBase, desk.claim.id))
+                          }
+                        >
+                          Refresh preview
+                        </button>
+                        <button
+                          disabled={busy}
+                          onClick={() => {
+                            setDesk(undefined);
+                            setDeskReceipt(undefined);
+                          }}
+                        >
+                          Close
+                        </button>
+                      </div>
+                    </div>
+                    <dl className="desk-stats">
+                      {[
+                        ["Allocated", desk.allocatedPaise],
+                        ["Approved", desk.approvedPaise],
+                        ["Pending", desk.pendingPaise],
+                        ["Available", desk.availablePaise],
+                        ["Other pending", desk.otherPendingPaise],
+                      ].map(([label, value]) => (
+                        <div key={label}>
+                          <dt>{label}</dt>
+                          <dd>{money(Number(value))}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                    {desk.projectedPaise !== null && (
+                      <p
+                        className={
+                          desk.projectedPaise < 0
+                            ? "desk-warning"
+                            : "desk-estimate"
+                        }
+                      >
+                        {money(desk.availablePaise)} available.{" "}
+                        {desk.projectedPaise < 0
+                          ? "This approval would exceed the budget by " +
+                            money(-desk.projectedPaise)
+                          : "This " +
+                            money(desk.claim.amountPaise) +
+                            " approval would leave " +
+                            money(desk.projectedPaise)}
+                        . This is an estimate.
+                      </p>
+                    )}
+                    <div className="workspace-cards">
+                      <article>
+                        <h3>Receipt</h3>
+                        {!desk.claim.receiptKey ? (
+                          <p>No receipt attached.</p>
+                        ) : deskReceipt ? (
+                          <>
+                            {previewUrl &&
+                              (deskReceipt.type === "application/pdf" ? (
+                                <iframe
+                                  className="desk-receipt"
+                                  src={previewUrl}
+                                  title="Private PDF receipt"
+                                  sandbox=""
+                                />
+                              ) : (
+                                <img
+                                  className="desk-receipt"
+                                  src={previewUrl}
+                                  alt="Private receipt attached to this claim"
+                                />
+                              ))}
+                            <button
+                              disabled={busy}
+                              onClick={() =>
+                                download(
+                                  fileBlob(deskReceipt),
+                                  deskReceipt.name || "receipt",
+                                )
+                              }
+                            >
+                              Download receipt
+                            </button>
+                          </>
+                        ) : (
+                          <p>Receipt preview unavailable.</p>
+                        )}
+                      </article>
+                      <article>
+                        <h3>Exact file matches</h3>
+                        {!desk.claim.receiptKey ? (
+                          <p>No receipt attached.</p>
+                        ) : desk.receiptCheckStatus === "UNCHECKED_LEGACY" ? (
+                          <p className="desk-warning">
+                            Unchecked — this legacy receipt was uploaded before
+                            SHA-256 fingerprinting and has not been backfilled.
+                          </p>
+                        ) : !desk.matches.length ? (
+                          <>
+                            <p>No indexed exact file match found in this group.</p>
+                            {(desk.uncheckedReceiptsCount ?? 0) > 0 && (
+                              <p className="desk-warning">
+                                {desk.uncheckedReceiptsCount} older claim(s) in
+                                this event have no SHA-256 fingerprint and
+                                remain unchecked.
+                              </p>
+                            )}
+                          </>
+                        ) : (
+                          <>
+                            <p className="desk-warning">
+                              The receipt bytes match a submitted version of
+                              another claim in this group.
+                            </p>
+                            <ul>
+                              {desk.matches.map((match) => (
+                                <li key={match.claimId}>
+                                  <button
+                                    disabled={busy}
+                                    onClick={() =>
+                                      openDesk(
+                                        groupId,
+                                        match.eventId,
+                                        match.claimId,
+                                      )
+                                    }
+                                  >
+                                    {match.title}
+                                  </button>{" "}
+                                  ·{" "}
+                                  {new Date(
+                                    match.submittedAt,
+                                  ).toLocaleDateString()}
+                                </li>
+                              ))}
+                            </ul>
+                          </>
+                        )}
+                      </article>
+                    </div>
+                    {!activeGroup.archived &&
+                      desk.claim.status === "Pending" && (
+                        <Form
+                          key={desk.claim.id + "-" + desk.version}
+                          submit={(f) =>
+                            review(
+                              desk.claim.id,
+                              String(f.get("action")),
+                              f,
+                              desk.version,
+                            )
+                          }
+                        >
+                          <label>
+                            Decision
+                            <select name="action">
+                              <option value="clarify">
+                                Request clarification
+                              </option>
+                              <option value="reject">Reject</option>
+                              {desk.eligible && (
+                                <option value="approve">Approve funding</option>
+                              )}
+                            </select>
+                          </label>
+                          <label>
+                            Reason
+                            <input required name="reason" maxLength={500} />
+                          </label>
+                          {desk.matches.length > 0 && desk.eligible && (
+                            <label className="desk-check">
+                              <input type="checkbox" name="acknowledge" /> I
+                              reviewed the exact file match and have documented
+                              why approval is appropriate.
+                            </label>
+                          )}
+                          {desk.eligible && desk.projectedPaise !== null && (
+                            <p
+                              className={
+                                desk.projectedPaise < 0
+                                  ? "desk-warning"
+                                  : "desk-estimate"
+                              }
+                            >
+                              {money(desk.availablePaise)} available. Approving
+                              this {money(desk.claim.amountPaise)} claim would
+                              leave {money(desk.projectedPaise)}.
+                            </p>
+                          )}
+                          <button disabled={busy}>Save decision</button>
+                        </Form>
+                      )}
+                    <h3>Claim timeline</h3>
+                    <History rows={[...desk.audit].reverse()} />
+                  </section>
+                )}
                 <h3>Claims</h3>
                 {!ledger.claims.length && <p>No claims yet.</p>}
                 {ledger.claims.map((c) => (
@@ -1015,68 +1499,50 @@ export default function Community() {
                       </span>
                     </div>
                     {c.reason && <p>{c.reason}</p>}
-                    {c.receiptKey && (
+                    {group?.manager ? (
                       <button
                         disabled={busy}
-                        onClick={() =>
-                          run(async () => {
-                            const receipt = await request<{ data: string }>(
-                              token,
-                              eventBase + "/claims/" + c.id + "/receipt",
-                            );
-                            const link = document.createElement("a");
-                            link.href =
-                              "data:application/octet-stream;base64," +
-                              receipt.data;
-                            link.download = "fictional-receipt";
-                            link.click();
-                          })
-                        }
+                        onClick={() => openDesk(groupId, eventId, c.id)}
                       >
-                        Download receipt
+                        Open Review Desk
                       </button>
+                    ) : (
+                      <>
+                        {c.receiptKey && (
+                          <button
+                            disabled={busy}
+                            onClick={() =>
+                              run(async () => {
+                                const file = await request<Receipt>(
+                                  token,
+                                  eventBase + "/claims/" + c.id + "/receipt",
+                                );
+                                download(
+                                  fileBlob(file),
+                                  file.name || "receipt",
+                                );
+                              })
+                            }
+                          >
+                            Download receipt
+                          </button>
+                        )}
+                        {!activeGroup.archived &&
+                          c.status === "Clarification requested" && (
+                            <Form submit={(f) => review(c.id, "reply", f)}>
+                              <label>
+                                Reply
+                                <input name="reason" required maxLength={500} />
+                              </label>
+                              <label>
+                                Corrected receipt (optional)
+                                <input name="file" type="file" />
+                              </label>
+                              <button disabled={busy}>Resubmit claim</button>
+                            </Form>
+                          )}
+                      </>
                     )}
-                    {!activeGroup.archived &&
-                      ((group?.manager && c.status === "Pending") ||
-                        (ledger.role === "Member" &&
-                          c.status === "Clarification requested")) && (
-                        <Form
-                          submit={(f) =>
-                            review(
-                              c.id,
-                              String(f.get("action")),
-                              f.get("reason"),
-                            )
-                          }
-                        >
-                          <label>
-                            Action
-                            <select name="action">
-                              {ledger.role === "Member" ? (
-                                <option value="reply">Reply</option>
-                              ) : (
-                                <>
-                                  <option value="clarify">
-                                    Request clarification
-                                  </option>
-                                  <option value="reject">Reject</option>
-                                  {ledger.ranking.find((r) => r.fund)?.id ===
-                                    c.id && (
-                                    <option value="approve">
-                                      Approve funding
-                                    </option>
-                                  )}
-                                </>
-                              )}
-                            </select>
-                          </label>
-                          <label>
-                            Reason or reply
-                            <input name="reason" required maxLength={500} />
-                          </label>
-                          <button disabled={busy}>Save</button>
-                        </Form>
-                      )}
                   </article>
                 ))}
                 <h3>Decision history</h3>
@@ -1097,9 +1563,14 @@ function History({ rows }: { rows: Audit[] }) {
         <li key={row.SK}>
           <b>{row.action}</b> · {new Date(row.timestamp).toLocaleString()}
           {row.reason && " · " + row.reason}
-          {(row.actor || row.approver) &&
-            " · Actor " + (row.actor || row.approver)}
+          {(row.reviewerEmail || row.actor || row.approver) &&
+            " · Actor " + (row.reviewerEmail || row.actor || row.approver)}
           {row.affected && " · Affected " + row.affected}
+          {row.acknowledgedDuplicate &&
+            " · Exact file match acknowledged" +
+              (row.matchedClaimIds?.length
+                ? " (" + row.matchedClaimIds.join(", ") + ")"
+                : "")}
         </li>
       ))}
     </ul>

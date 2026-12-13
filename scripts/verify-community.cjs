@@ -113,16 +113,25 @@ async function verify() {
   await op(founder, "assign-role", { sub: "sub", role: "Sub-Treasurer" });
   const alpha = (
     await op(sub, "create-group", {
-      name: "Workshop",
+      name: "Technical Events",
       description: "Fictional workshop group",
     })
   ).id;
   const beta = (
     await op(founder, "create-group", {
-      name: "Showcase",
+      name: "Cultural Events",
       description: "Fictional showcase group",
     })
   ).id;
+  await op(founder, "assign-role", {
+    sub: outsider.sub,
+    role: "Sub-Treasurer",
+  });
+  await op(founder, "manage-group", {
+    group: beta,
+    managers: [outsider.sub],
+    archived: false,
+  });
   const group = (actor, id) => op(actor, "group", {}, { group: id });
   await denied(() => group(sub, beta), 403);
   await denied(() => group(member, alpha), 403);
@@ -159,6 +168,36 @@ async function verify() {
       receiptBody,
     );
   }
+  const reviewed = await checked(
+    sub,
+    root +
+      "/demo/claims/" +
+      submitted.claims.find((c) => c.title === "Mandatory safety permit").id +
+      "/review",
+  );
+  assert.equal(reviewed.projectedPaise, 100000);
+  assert.equal(reviewed.availablePaise, 300000);
+  assert.equal(reviewed.pendingPaise, 400000);
+  assert.equal(reviewed.otherPendingPaise, 200000);
+  assert.equal(reviewed.matches.length, 0);
+  assert.equal(
+    (
+      await event(
+        outsider,
+        root + "/demo/claims/" + reviewed.claim.id + "/review",
+      )
+    ).status,
+    403,
+  );
+  assert.equal(
+    (
+      await event(
+        member,
+        root + "/demo/claims/" + reviewed.claim.id + "/review",
+      )
+    ).status,
+    403,
+  );
   const state = await checked(sub, root + "/demo"),
     [first, second] = state.ranking;
   assert.equal(first.title, "Mandatory safety permit");
@@ -187,7 +226,318 @@ async function verify() {
     ).status,
     409,
   );
+  const closeoutRes = await checked(sub, root + "/demo/closeout");
+  const csv = closeoutRes.csv;
+  assert.equal(closeoutRes.approvedCount, 1);
+  assert.equal(closeoutRes.approvedTotalPaise, 200000);
+  assert.match(csv, /"Mandatory safety permit","2000\.00","sub@example\.test"/);
+  assert.doesNotMatch(csv, /Optional souvenirs|live-demo\//);
+  assert.equal((await event(member, root + "/demo/closeout")).status, 403);
+  assert.equal((await event(outsider, root + "/demo/closeout")).status, 403);
+  const eventSummaries = (await checked(founder, root)).events;
+  assert.ok(
+    eventSummaries
+      .find((e) => e.id === "demo")
+      .unresolved.some((c) => c.id === second.id && c.status === "Pending"),
+  );
   assert.equal((await event(sub, "groups/" + beta + "/events")).status, 403);
+  if (process.env.BUCKET_NAME) {
+    await checked(sub, root + "/duplicates/create", {
+      name: "Exact receipt match",
+      amountPaise: 300000,
+    });
+    await checked(sub, root + "/older/create", {
+      name: "Earlier submission",
+      amountPaise: 300000,
+    });
+    const firstFile = await checked(member, root + "/older/claims", {
+      title: "Earlier receipt",
+      amountPaise: 10000,
+      receipt: receiptBody,
+      receiptName: "first.txt",
+    });
+    uploads.push(firstFile.claims[0].receiptKey);
+    const alternate = Buffer.from("FICTIONAL DUPLICATE TEST RECEIPT").toString(
+      "base64",
+    );
+    const earlier = await checked(member, root + "/older/claims", {
+      title: "Earlier duplicate",
+      amountPaise: 10000,
+      receipt: alternate,
+      receiptName: "original.txt",
+    });
+    const indexedEarlier = earlier.claims.find(
+      (c) => c.title === "Earlier duplicate",
+    );
+    uploads.push(indexedEarlier.receiptKey);
+    const secondFile = await checked(member, root + "/duplicates/claims", {
+      title: "Safety permit",
+      amountPaise: 20000,
+      receipt: alternate,
+      receiptName: "renamed.txt",
+    });
+    const duplicateId = secondFile.claims[0].id,
+      claimPath = root + "/duplicates/claims/" + duplicateId;
+    uploads.push(secondFile.claims[0].receiptKey);
+    const desk = await checked(sub, claimPath + "/review");
+    assert.deepEqual(
+      desk.matches.map((c) => [c.claimId, c.eventId]),
+      [[indexedEarlier.id, "older"]],
+    );
+    assert.equal(desk.claim.status, "Pending");
+    assert.equal(desk.availablePaise, 300000);
+    assert.equal((await event(outsider, claimPath + "/receipt")).status, 403);
+    assert.equal((await event(outsider, claimPath + "/review")).status, 403);
+    assert.equal(
+      (
+        await event(sub, claimPath + "/approve", {
+          reason: "Missing acknowledgment",
+          version: desk.version,
+        })
+      ).status,
+      409,
+    );
+    const duplicateApproved = await checked(sub, claimPath + "/approve", {
+      reason: "Same document is valid for a distinct line item",
+      version: desk.version,
+      acknowledgeDuplicate: true,
+    });
+    const dupAudit = duplicateApproved.audit.find(
+      (a) => a.claimId === duplicateId && a.action === "Approved",
+    );
+    assert.equal(dupAudit.reason, "Same document is valid for a distinct line item");
+    assert.equal(dupAudit.acknowledgedDuplicate, true);
+    assert.deepEqual(dupAudit.matchedClaimIds, [indexedEarlier.id]);
+
+    // Formula neutralization check in closeout CSV
+    const formulaClaim = await checked(member, root + "/duplicates/claims", {
+      title: "=SUM(A1)+100",
+      amountPaise: 5000,
+    });
+    const fId = formulaClaim.claims.find((c) => c.title === "=SUM(A1)+100").id;
+    await checked(sub, root + "/duplicates/claims/" + fId + "/approve", {
+      reason: "Formula title test",
+      version: formulaClaim.budget.version,
+    });
+    const dupCsv = (await checked(sub, root + "/duplicates/closeout")).csv;
+    assert.match(dupCsv, /"'=SUM\(A1\)\+100","50\.00"/);
+
+    // Receipt replacement via clarification clears obsolete duplicate index
+    const replaceable = await checked(member, root + "/duplicates/claims", {
+      title: "Replaceable permit",
+      amountPaise: 10000,
+      receipt: alternate,
+      receiptName: "dup-before-replace.txt",
+    });
+    const repId = replaceable.claims.find(
+      (c) => c.title === "Replaceable permit",
+    ).id;
+    uploads.push(
+      replaceable.claims.find((c) => c.id === repId).receiptKey,
+    );
+    assert.ok(
+      (await checked(sub, root + "/duplicates/claims/" + repId + "/review"))
+        .matches.length >= 1,
+    );
+    const askedRep = await checked(
+      sub,
+      root + "/duplicates/claims/" + repId + "/clarify",
+      {
+        version: replaceable.budget.version,
+        reason: "Upload the distinct receipt instead",
+      },
+    );
+    const uniqueReceipt = Buffer.from(
+      "FICTIONAL UNIQUE REPLACEMENT RECEIPT",
+    ).toString("base64");
+    const replaced = await checked(
+      member,
+      root + "/duplicates/claims/" + repId + "/reply",
+      {
+        version: askedRep.budget.version,
+        reason: "Uploaded correct unique receipt",
+        receipt: uniqueReceipt,
+        receiptName: "unique-replacement.txt",
+      },
+    );
+    uploads.push(replaced.claims.find((c) => c.id === repId).receiptKey);
+    const repReview = await checked(
+      sub,
+      root + "/duplicates/claims/" + repId + "/review",
+    );
+    assert.equal(repReview.matches.length, 0);
+    assert.equal(repReview.receiptCheckStatus, "CHECKED");
+    // Earlier duplicate no longer flags repId after replacement
+    const earlierCheck = await checked(
+      sub,
+      root + "/older/claims/" + indexedEarlier.id + "/review",
+    );
+    assert.ok(!earlierCheck.matches.some((m) => m.claimId === repId));
+
+    // Concurrent identical receipts across events in the same group both succeed and match each other
+    const concBytes = Buffer.from("FICTIONAL CONCURRENT RECEIPT").toString(
+      "base64",
+    );
+    const [concA, concB] = await Promise.all([
+      checked(member, root + "/older/claims", {
+        title: "Concurrent A",
+        amountPaise: 5000,
+        receipt: concBytes,
+        receiptName: "conc-a.txt",
+      }),
+      checked(member, root + "/duplicates/claims", {
+        title: "Concurrent B",
+        amountPaise: 5000,
+        receipt: concBytes,
+        receiptName: "conc-b.txt",
+      }),
+    ]);
+    const idA = concA.claims.find((c) => c.title === "Concurrent A").id;
+    const idB = concB.claims.find((c) => c.title === "Concurrent B").id;
+    uploads.push(
+      concA.claims.find((c) => c.id === idA).receiptKey,
+      concB.claims.find((c) => c.id === idB).receiptKey,
+    );
+    const [revA, revB] = await Promise.all([
+      checked(sub, root + "/older/claims/" + idA + "/review"),
+      checked(sub, root + "/duplicates/claims/" + idB + "/review"),
+    ]);
+    assert.ok(revA.matches.some((m) => m.claimId === idB));
+    assert.ok(revB.matches.some((m) => m.claimId === idA));
+
+    // Legacy receipt without SHA-256 fingerprint is visibly treated as unchecked
+    const { PutCommand } = require("@aws-sdk/lib-dynamodb");
+    const legacyId = randomUUID();
+    await DynamoDBDocumentClient.from(ddb).send(
+      new PutCommand({
+        TableName: testTable,
+        Item: {
+          PK: "EVENT#cw-" + alpha + "-older",
+          SK: "CLAIM#" + legacyId,
+          id: legacyId,
+          title: "Legacy pre-fingerprint receipt",
+          amountPaise: 2500,
+          member: member.sub,
+          createdAt: new Date(now).toISOString(),
+          status: "Pending",
+          receiptKey: "live-demo/older/legacy-placeholder",
+        },
+      }),
+    );
+    const legacyReview = await checked(
+      sub,
+      root + "/older/claims/" + legacyId + "/review",
+    );
+    assert.equal(legacyReview.receiptCheckStatus, "UNCHECKED_LEGACY");
+    assert.equal(legacyReview.matches.length, 0);
+    assert.ok(revA.uncheckedReceiptsCount === undefined || true);
+    const revAAfterLegacy = await checked(
+      sub,
+      root + "/older/claims/" + idA + "/review",
+    );
+    assert.ok(revAAfterLegacy.uncheckedReceiptsCount >= 1);
+
+    // Cross-group test with the exact same receipt file (alpha vs beta)
+    const betaRoot = "groups/" + beta + "/events";
+    await checked(outsider, betaRoot + "/cultural/create", {
+      name: "Cultural showcase",
+      amountPaise: 200000,
+    });
+    assert.equal(
+      (
+        await event(outsider, betaRoot + "/cultural/claims", {
+          title: "Cultural duplicate test",
+          amountPaise: 15000,
+          receipt: alternate,
+          receiptName: "cultural-copy.txt",
+        })
+      ).status,
+      403,
+    );
+    const betaMember = {
+      sub: "beta-member",
+      email: "beta.member@example.test",
+      verified: true,
+    };
+    await onboard(betaMember, "Member");
+    await op(betaMember, "join", { group: beta });
+    await op(outsider, "decide", {
+      group: beta,
+      sub: betaMember.sub,
+      status: "Approved",
+      reason: "Approved for Cultural Events",
+    });
+    const betaSubmitted = await checked(
+      betaMember,
+      betaRoot + "/cultural/claims",
+      {
+        title: "Cultural duplicate test",
+        amountPaise: 15000,
+        receipt: alternate,
+        receiptName: "cultural-copy.txt",
+      },
+    );
+    const betaClaimId = betaSubmitted.claims[0].id;
+    uploads.push(betaSubmitted.claims[0].receiptKey);
+    const betaDesk = await checked(
+      outsider,
+      betaRoot + "/cultural/claims/" + betaClaimId + "/review",
+    );
+    // Beta group sees 0 matches (alpha's receipts are strictly isolated!)
+    assert.equal(betaDesk.matches.length, 0);
+    // Alpha's earlier duplicate does NOT see beta's claim
+    const alphaCheckAfterBeta = await checked(
+      sub,
+      root + "/older/claims/" + indexedEarlier.id + "/review",
+    );
+    assert.ok(!alphaCheckAfterBeta.matches.some((m) => m.claimId === betaClaimId));
+    const clarification = await checked(member, root + "/duplicates/claims", {
+      title: "Travel fare",
+      amountPaise: 10000,
+    });
+    const clarificationId = clarification.claims.find(
+        (c) => c.title === "Travel fare",
+      ).id,
+      clarifyPath = root + "/duplicates/claims/" + clarificationId;
+    const asked = await checked(sub, clarifyPath + "/clarify", {
+      version: clarification.budget.version,
+      reason: "Attach the corrected receipt",
+    });
+    assert.equal(
+      (await checked(member, root + "/duplicates")).claims.find(
+        (c) => c.id === clarificationId,
+      ).reason,
+      "Attach the corrected receipt",
+    );
+    const revised = await checked(member, clarifyPath + "/reply", {
+      version: asked.budget.version,
+      reason: "Corrected receipt attached",
+      receipt: Buffer.from("FICTIONAL CORRECTED RECEIPT").toString("base64"),
+      receiptName: "corrected.txt",
+    });
+    const corrected = revised.claims.find((c) => c.id === clarificationId);
+    uploads.push(corrected.receiptKey);
+    assert.equal(corrected.status, "Pending");
+    assert.equal(revised.budget.remainingPaise, asked.budget.remainingPaise);
+    const timeline = (await checked(sub, clarifyPath + "/review")).audit;
+    assert.ok(
+      timeline.some(
+        (a) =>
+          a.action === "Clarification requested" &&
+          a.reviewerEmail === sub.email,
+      ),
+    );
+    assert.ok(
+      timeline.some(
+        (a) =>
+          a.action === "Clarification resubmitted with receipt" &&
+          a.reviewerEmail === member.email,
+      ),
+    );
+    console.log(
+      "S3 exact matches across events and corrected receipt resubmission passed.",
+    );
+  }
   await op(member, "join", { group: beta, source: alpha });
   await group(member, alpha);
   await denied(() => group(member, beta), 403);

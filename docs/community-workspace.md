@@ -37,6 +37,22 @@ For repeatable backend checks, `node scripts/verify-community.cjs` uses AWS cred
 
 [Google sign-in with Cognito](https://docs.aws.amazon.com/cognito/latest/developerguide/cognito-user-pools-social-idp-google.html) · [SES production access](https://docs.aws.amazon.com/ses/latest/dg/request-production-access.html)
 
+## Fingerprint coverage & Review Desk behavior
+
+- Every receipt uploaded or replaced through the community ledger is fingerprinted server-side using SHA-256 over the raw uploaded bytes (`RECEIPTS#<group>` partition) and stored alongside the claim's `receiptSha256`.
+- Exact file matches are detected across all events within the same group even when filenames differ, while strictly isolating other groups.
+- Replacing a receipt during clarification atomically removes the superseded `RECEIPTS#` index entry so duplicate warnings always reflect the active receipt.
+- Any older claim created before SHA-256 fingerprinting that lacks `receiptSha256` is **not** backfilled automatically and is visibly marked as **Unchecked (legacy receipt)** on the Review Desk.
+
+## Two-minute judge walkthrough (Authenticated `/community/`)
+
+Use fictional accounts and fresh, isolated demo events:
+
+1. **Onboarding & Group Join (`Member` + `Treasurer`)**: Sign in at `/community/` with Google, verify the SES OTP, approve a member's **Technical Events** group join request as the treasurer, and verify the member can now submit a claim.
+2. **Duplicate Receipt Warning & Cross-Group Isolation**: Upload the same fictional receipt twice under different filenames (e.g. `original.txt` and `renamed.txt`). Open the **Treasurer Review Desk** to verify the **Exact file match** warning and authorized link, then approve with the required duplicate acknowledgement checkbox and recorded reason. Confirm an unrelated **Cultural Events** Sub-Treasurer receives `403` when attempting to open the Technical Events claim, receipt, or review desk.
+3. **Per-Claim Budget Preview & Concurrent ₹2,000 Race**: In a fresh ₹3,000 event with two ₹2,000 pending claims, inspect the Review Desk preview (`₹3,000.00 available. Approving this ₹2,000.00 claim would leave ₹1,000.00.`), race two concurrent approvals, and verify one claim is `Approved`, one remains `Pending`, `₹1,000.00` remains, and only one approval audit entry is written. Retry the approved request and confirm the balance is unchanged (`409` conflict + automatic ledger refresh).
+4. **Event Closeout CSV**: Click **Export approved expenses CSV** for the event and confirm it includes only the single approved expense (without private receipt links or bank details) and persists after refreshing the deployed ledger.
+
 ## Verified during implementation
 
 - The isolated Sydney DynamoDB test passed code throttling, attempt limits, expiry, re-verification, protected role changes, approval-based joining and transfer, and cross-group authorization across two fictional groups. Its two simultaneous ₹2,000 decisions left one Approved claim, one Pending claim, ₹1,000 remaining and one approval audit record.

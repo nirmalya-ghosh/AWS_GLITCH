@@ -11,7 +11,7 @@ const {
   PutObjectCommand,
   GetObjectCommand,
 } = require("@aws-sdk/client-s3");
-const { randomUUID } = require("node:crypto");
+const { randomUUID, createHash } = require("node:crypto");
 const { createCommunity } = require("./community.cjs");
 const { rankWork } = require("./priority.cjs");
 const db = DynamoDBDocumentClient.from(new DynamoDBClient({})),
@@ -99,6 +99,120 @@ function view(rows, user) {
 const put = (Item) => ({
   Put: { TableName, Item, ConditionExpression: "attribute_not_exists(PK)" },
 });
+function isUnresolved(claim) {
+  return (
+    claim.status === "Pending" || claim.status === "Clarification requested"
+  );
+}
+async function exactMatches(claim, group) {
+  if (!claim.receiptSha256) return [];
+  const matches = await pages(QueryCommand, {
+    KeyConditionExpression: "PK=:group AND begins_with(SK,:hash)",
+    ExpressionAttributeValues: {
+      ":group": "RECEIPTS#" + group,
+      ":hash": claim.receiptSha256 + "#",
+    },
+  });
+  const byClaim = new Map();
+  for (const { claimId, eventId, title, submittedAt } of matches.sort((a, b) =>
+    a.submittedAt.localeCompare(b.submittedAt),
+  )) {
+    if (claimId !== claim.id && !byClaim.has(claimId))
+      byClaim.set(claimId, { claimId, eventId, title, submittedAt });
+  }
+  return [...byClaim.values()];
+}
+async function saveReceipt(body, claim, context, eventId, auditItem) {
+  const input = body.receipt;
+  if (typeof input !== "string" || input.length > 1398104)
+    fail(400, "Invalid receipt");
+  const bytes = Buffer.from(input, "base64");
+  if (
+    !bytes.length ||
+    bytes.length > 1048576 ||
+    bytes.toString("base64") !== input
+  )
+    fail(400, "Invalid receipt");
+  const revision = randomUUID();
+  const receiptKey = "live-demo/" + eventId + "/" + claim.id + "/" + revision;
+  await s3.send(
+    new PutObjectCommand({
+      Bucket,
+      Key: receiptKey,
+      Body: bytes,
+      ContentType: "application/octet-stream",
+    }),
+  );
+  if (!context) return { receiptKey };
+  const receiptSha256 = createHash("sha256").update(bytes).digest("hex");
+  const receiptName =
+    typeof body.receiptName === "string" && body.receiptName.trim()
+      ? body.receiptName.replace(/[\x00-\x1f\x7f]/g, "").slice(0, 140)
+      : "receipt";
+  if (claim.receiptSha256 && claim.receiptSha256 !== receiptSha256) {
+    const stale = await pages(QueryCommand, {
+      KeyConditionExpression: "PK=:group AND begins_with(SK,:prefix)",
+      ExpressionAttributeValues: {
+        ":group": "RECEIPTS#" + context.group,
+        ":prefix": claim.receiptSha256 + "#" + claim.id,
+      },
+    });
+    for (const row of stale) {
+      auditItem.push({
+        Delete: { TableName, Key: { PK: row.PK, SK: row.SK } },
+      });
+    }
+  }
+  if (claim.receiptSha256 !== receiptSha256) {
+    auditItem.push(
+      put({
+        PK: "RECEIPTS#" + context.group,
+        SK: receiptSha256 + "#" + claim.id + "#" + revision,
+        claimId: claim.id,
+        eventId: context.event,
+        title: claim.title,
+        submittedAt: new Date().toISOString(),
+      }),
+    );
+  }
+  return {
+    receiptKey,
+    receiptSha256,
+    receiptName,
+    receiptType: receiptMediaType(bytes),
+  };
+}
+function receiptMediaType(bytes) {
+  if (bytes.subarray(0, 5).toString() === "%PDF-") return "application/pdf";
+  if (bytes.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex")))
+    return "image/png";
+  if (bytes.subarray(0, 3).equals(Buffer.from("ffd8ff", "hex")))
+    return "image/jpeg";
+  return "application/octet-stream";
+}
+function closeout(state) {
+  function cell(value) {
+    let data = String(value ?? "");
+    if (/^\s*[=+@-]|^[\t\r\n]/.test(data)) data = "'" + data;
+    return '"' + data.replaceAll('"', '""') + '"';
+  }
+  const rows = [["Expense", "Amount (INR)", "Reviewer", "Decision UTC"]];
+  const decisions = new Map(
+    state.audit
+      .filter((a) => a.action === "Approved")
+      .map((a) => [a.claimId, a]),
+  );
+  for (const claim of state.claims.filter((c) => c.status === "Approved")) {
+    const decision = decisions.get(claim.id);
+    rows.push([
+      claim.title,
+      (claim.amountPaise / 100).toFixed(2),
+      decision?.reviewerEmail || decision?.approver || "Approved",
+      decision?.timestamp || "",
+    ]);
+  }
+  return rows.map((row) => row.map(cell).join(",")).join("\r\n");
+}
 const communityHandler = createCommunity({
   db,
   TableName,
@@ -152,7 +266,7 @@ async function communityRequest(e, jwt, workspace) {
   const path = e.pathParameters?.proxy || "",
     method = e.requestContext.http.method;
   const ledger = path.match(
-    /^groups\/([\w-]{1,100})\/events(?:\/([\w-]{1,64})(\/(?:create|budget|claims(?:\/[\w-]{1,100}\/(?:approve|reject|clarify|reply|receipt))?))?)?$/,
+    /^groups\/([\w-]{1,100})\/events(?:\/([\w-]{1,64})(\/(?:create|budget|closeout|claims(?:\/[\w-]{1,100}\/(?:approve|reject|clarify|reply|receipt|review))?))?)?$/,
   );
   if (ledger) {
     const [, group, id, suffix = ""] = ledger;
@@ -175,10 +289,7 @@ async function communityRequest(e, jwt, workspace) {
             group,
             groupRole: auth.manager ? "Treasurer" : "Member",
           });
-          const pending = viewData.claims.filter(
-            (c) =>
-              c.status === "Pending" || c.status === "Clarification requested",
-          );
+          const pending = viewData.claims.filter((c) => isUnresolved(c));
           const categories = new Map();
           for (const claim of viewData.claims.filter(
             (c) => c.status === "Approved",
@@ -195,6 +306,14 @@ async function communityRequest(e, jwt, workspace) {
             budgetPaise: b.budgetPaise,
             remainingPaise: b.remainingPaise,
             claimCount: viewData.claims.length,
+            unresolved: auth.manager
+              ? pending.map(({ id, title, status, createdAt }) => ({
+                  id,
+                  title,
+                  status,
+                  createdAt,
+                }))
+              : [],
             spendingByCategory: [...categories].map(([name, amountPaise]) => ({
               name,
               amountPaise,
@@ -209,8 +328,13 @@ async function communityRequest(e, jwt, workspace) {
       );
       return reply(200, { events: result });
     }
-    const read = method === "GET" && (!suffix || suffix.endsWith("/receipt"));
-    const write = method === "POST" && suffix && !suffix.endsWith("/receipt");
+    const read =
+      method === "GET" &&
+      (!suffix || /\/(receipt|review|closeout)$/.test(suffix));
+    const write =
+      method === "POST" &&
+      suffix &&
+      !/\/(receipt|review|closeout)$/.test(suffix);
     if (!read && !write) fail(405, "Unsupported event operation");
     const claimId = suffix.match(/^\/claims\/([^/]+)\//)?.[1];
     const routeKey =
@@ -226,6 +350,8 @@ async function communityRequest(e, jwt, workspace) {
       },
       {
         sub: identity.sub,
+        email: identity.email,
+        event: id,
         groups: auth.manager ? ["Treasurer"] : [],
         groupRole: auth.manager ? "Treasurer" : "Member",
         group,
@@ -370,17 +496,62 @@ async function handle(e, context) {
         })),
       });
     }
+    if (route.endsWith("/closeout")) {
+      if (!context || !manager) fail(403, "Treasurer access required");
+      const approved = state.claims.filter((item) => item.status === "Approved");
+      return reply(200, {
+        csv: closeout(state),
+        approvedCount: approved.length,
+        approvedTotalPaise: approved.reduce((sum, item) => sum + item.amountPaise, 0),
+      });
+    }
     const c = claimId ? state.claims.find((r) => r.id === claimId) : undefined;
     if (claimId && !c) fail(404, "Claim unavailable");
+    if (route.endsWith("/review")) {
+      if (!context || !manager) fail(403, "Treasurer access required");
+      const otherPendingPaise = state.claims
+        .filter((item) => item.id !== c.id && isUnresolved(item))
+        .reduce((sum, item) => sum + item.amountPaise, 0);
+      const uncheckedReceiptsCount = state.claims.filter(
+        (item) => item.id !== c.id && item.receiptKey && !item.receiptSha256,
+      ).length;
+      return reply(200, {
+        claim: c,
+        version: b.version,
+        allocatedPaise: b.budgetPaise,
+        approvedPaise: b.budgetPaise - b.remainingPaise,
+        availablePaise: b.remainingPaise,
+        otherPendingPaise,
+        pendingPaise: otherPendingPaise + (isUnresolved(c) ? c.amountPaise : 0),
+        projectedPaise:
+          c.status === "Pending" ? b.remainingPaise - c.amountPaise : null,
+        eligible:
+          c.status === "Pending" &&
+          state.ranking.find((r) => r.fund)?.id === c.id,
+        receiptCheckStatus: !c.receiptKey
+          ? "NO_RECEIPT"
+          : c.receiptSha256
+            ? "CHECKED"
+            : "UNCHECKED_LEGACY",
+        uncheckedReceiptsCount,
+        matches: c.receiptSha256 ? await exactMatches(c, context.group) : [],
+        audit: state.audit.filter((a) => a.claimId === c.id),
+      });
+    }
     if (route.endsWith("/receipt")) {
       if (!c.receiptKey) fail(404, "Receipt unavailable");
       const object = await s3.send(
         new GetObjectCommand({ Bucket, Key: c.receiptKey }),
       );
+      const bytes = Buffer.from(await object.Body.transformToByteArray());
       return reply(200, {
-        data: Buffer.from(await object.Body.transformToByteArray()).toString(
-          "base64",
-        ),
+        data: bytes.toString("base64"),
+        ...(context
+          ? {
+              type: c.receiptType || receiptMediaType(bytes),
+              name: c.receiptName || "receipt",
+            }
+          : {}),
       });
     }
     // Every mutation updates the same revision so concurrent submissions, reviews,
@@ -388,9 +559,14 @@ async function handle(e, context) {
     const values = { ":v": b.version, ":next": b.version + 1 },
       names = { "#v": "version" };
     let update = "SET #v=:next",
+      conditionExpr =
+        "attribute_exists(PK) AND (attribute_not_exists(#v) OR #v=:v)",
       action = "",
       reason = "",
+      auditMeta = {},
       extra = [];
+    if (!route.endsWith("/claims") && body.version !== b.version)
+      fail(409, "Ledger changed. Refresh and review the updated priorities.");
     if (route.endsWith("/claims")) {
       if (!member) fail(403, "Assigned member required");
       const title = note(body.title);
@@ -424,26 +600,11 @@ async function handle(e, context) {
           purpose: body.purpose ? note(body.purpose) : "",
           deadline: body.deadline || "",
         };
-      if (body.receipt !== undefined) {
-        if (typeof body.receipt !== "string" || body.receipt.length > 1398104)
-          fail(400, "Invalid receipt");
-        const bytes = Buffer.from(body.receipt, "base64");
-        if (
-          !bytes.length ||
-          bytes.length > 1048576 ||
-          bytes.toString("base64") !== body.receipt
-        )
-          fail(400, "Invalid receipt");
-        item.receiptKey = "live-demo/" + eventId + "/" + id;
-        await s3.send(
-          new PutObjectCommand({
-            Bucket,
-            Key: item.receiptKey,
-            Body: bytes,
-            ContentType: "application/octet-stream",
-          }),
+      if (body.receipt !== undefined)
+        Object.assign(
+          item,
+          await saveReceipt(body, item, context, eventId, extra),
         );
-      }
       extra.push(put(item));
       if (context)
         extra.push(
@@ -501,13 +662,27 @@ async function handle(e, context) {
         reason = note(body.reason);
         if (route.endsWith("/approve")) {
           if (!manager) fail(403, "Final approval requires the treasurer");
+          const matches = context ? await exactMatches(c, context.group) : [];
+          if (context && !body.acknowledgeDuplicate && matches.length)
+            fail(
+              409,
+              "Acknowledge the exact file match and document why approval is appropriate.",
+            );
+          if (matches.length) {
+            auditMeta = {
+              acknowledgedDuplicate: true,
+              matchedClaimIds: matches.map((m) => m.claimId),
+            };
+          }
           const pick = state.ranking.find((r) => r.fund);
           if (!pick || pick.id !== c.id)
             fail(409, "Review the highest-ranked fundable work first");
           if (!cash(c.amountPaise) || !c.amountPaise)
             fail(409, "Invalid stored amount");
           values[":balance"] = b.remainingPaise - c.amountPaise;
+          values[":amt"] = c.amountPaise;
           update += ", remainingPaise=:balance";
+          conditionExpr += " AND remainingPaise >= :amt";
           nextStatus = "Approved";
           action = "Approved";
         } else if (route.endsWith("/reject")) {
@@ -518,23 +693,38 @@ async function handle(e, context) {
           action = nextStatus;
         } else fail(404, "Unknown action");
       }
+      const corrected =
+        context && route.endsWith("/reply") && body.receipt !== undefined
+          ? await saveReceipt(body, c, context, eventId, extra)
+          : null;
+      if (corrected) action = "Clarification resubmitted with receipt";
       extra.push({
         Update: {
           TableName,
           Key: { PK, SK: c.SK },
           ConditionExpression: "#s=:old",
-          UpdateExpression: "SET #s=:new, reason=:why",
+          UpdateExpression:
+            "SET #s=:new, reason=:why" +
+            (corrected
+              ? ", receiptKey=:key, receiptSha256=:hash, receiptName=:name, receiptType=:type"
+              : ""),
           ExpressionAttributeNames: { "#s": "status" },
           ExpressionAttributeValues: {
             ":old": c.status,
             ":new": nextStatus,
             ":why": reason,
+            ...(corrected
+              ? {
+                  ":key": corrected.receiptKey,
+                  ":hash": corrected.receiptSha256,
+                  ":name": corrected.receiptName,
+                  ":type": corrected.receiptType,
+                }
+              : {}),
           },
         },
       });
     }
-    if (!route.endsWith("/claims") && body.version !== b.version)
-      fail(409, "Ledger changed. Refresh and review the updated priorities.");
     if (action)
       extra.push(
         put({
@@ -544,6 +734,8 @@ async function handle(e, context) {
           approver: user.sub,
           action,
           reason,
+          ...auditMeta,
+          ...(context ? { reviewerEmail: context.email } : {}),
           ...(c ? { claimId: c.id } : {}),
         }),
       );
@@ -555,8 +747,7 @@ async function handle(e, context) {
               TableName,
               Key,
               UpdateExpression: update,
-              ConditionExpression:
-                "attribute_exists(PK) AND (attribute_not_exists(#v) OR #v=:v)",
+              ConditionExpression: conditionExpr,
               ExpressionAttributeNames: names,
               ExpressionAttributeValues: values,
             },

@@ -4,9 +4,19 @@
 
 Student clubs submit reimbursement claims against event budgets. A lightweight text classifier ranks competing work. The treasurer makes the final funding decision and can see how a budget cut affects the whole club.
 
-## Community workspace
+## Community workspace & 2-minute judge walkthrough
 
-The separate community implementation adds Google-backed onboarding, group membership and transfers, assigned managers, and a club-wide Main Treasurer dashboard. See the [role and permission matrix, architecture, setup, and judge walkthrough](docs/community-workspace.md). The existing live demo remains available while Google and email delivery are configured.
+The separate authenticated community workspace (`/community/`) adds Google sign-in via Cognito, first-time SES email OTP verification, group membership & transfers, assigned Sub-Treasurers, a club-wide Main Treasurer oversight dashboard, the **Treasurer Review Desk** (with SHA-256 exact-match duplicate warnings and integer-paise budget previews), and **Event Closeout CSV** exports. See the full [role matrix, architecture, fingerprint coverage, setup, and 2-minute judge walkthrough](docs/community-workspace.md).
+
+- **Requires authenticated `/community/` access**: Real Google sign-in, SES OTP onboarding, group join/transfer approvals, private S3 receipt inspection, duplicate exact-match acknowledgement, atomic approvals, club-wide Main Treasurer oversight, and event closeout CSV downloads.
+- **Public fallback (no Google/SES required)**: The original **Public judge demo** at `/` (`https://aws-glitch-treasury.vercel.app`) runs in-browser with password `CodeQuestDemo` as a clearly labelled simulation/practice demo, alongside the existing Cognito practice accounts.
+
+### Quick 2-minute judge walkthrough (`/community/`)
+
+1. Sign in via Google at `/community/`, complete the SES OTP, and approve a fictional member's join request for **Technical Events** so they can submit a claim.
+2. Upload the same fictional receipt twice with different filenames. Open the **Review Desk** to verify the **Exact file match** warning, approve with a recorded acknowledgement reason, and confirm an unrelated **Cultural Events** reviewer cannot access the claim, receipt, or warning (`403`).
+3. In a separate ₹3,000 event, inspect the Review Desk budget preview (`₹3,000.00 available. Approving this ₹2,000.00 claim would leave ₹1,000.00.`), race two ₹2,000 approvals concurrently, and confirm 1 Approved, 1 Pending, ₹1,000 remaining, and 1 approval audit entry. Retry the approved request to verify idempotent `409` rejection and unchanged balance.
+4. Download **Export approved expenses CSV**, confirm only the single approved expense appears (with formula injection neutralized and no private receipt keys or bank details), and refresh the ledger to confirm persistence.
 
 ## Judge walkthrough
 

@@ -87,6 +87,7 @@ resource("Role", "AWS::IAM::Role", {
               "dynamodb:Scan",
               "dynamodb:PutItem",
               "dynamodb:UpdateItem",
+              "dynamodb:DeleteItem",
               "dynamodb:ConditionCheckItem",
             ],
             Resource: sub(
