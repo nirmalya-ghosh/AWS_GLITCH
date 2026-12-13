@@ -5,6 +5,10 @@ Club Treasury helps student clubs answer two questions: *Can we afford this reim
 
 [Open the live app](https://aws-glitch-treasury.vercel.app) · [Inspect the completed race](https://aws-glitch-treasury.vercel.app/?event=test-ac720c28-a76a-434e-8fb2-4ca8a27c16ce) · [View the recorded test results](docs/live-evidence.json)
 
+## Public demo password
+
+Open the [website](https://aws-glitch-treasury.vercel.app), choose **Public judge demo · Practice ledger**, and click **Open workspace**. The public password is **`CodeQuestDemo`** and is prefilled. Approve a fictional ₹2,000 claim, try the second one, then reset. This browser-only rehearsal leaves the shared AWS event untouched. For the authenticated DynamoDB workflow, follow the steps below.
+
 ## Try it as a judge
 
 1. Open the live app. Select **Reviewer A · Approver**, enter its team-issued demo password, and choose **Open workspace**. The sign-in selector also offers Reviewer B and Club member. Ask the team lead for the password for your chosen account.

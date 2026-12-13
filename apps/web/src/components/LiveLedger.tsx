@@ -32,6 +32,8 @@ export default function LiveLedger() {
     [busy, setBusy] = useState(false),
     [msg, say] = useState("");
   const [showPassword, show] = useState(false);
+  const [account, chooseAccount] = useState("judge");
+  const [preview, openPreview] = useState(false), [winner, approvePreview] = useState("");
   const groups: string[] = token
     ? JSON.parse(
         atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")),
@@ -85,6 +87,10 @@ export default function LiveLedger() {
   async function signin(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
+    if (f.get("user") === "judge") {
+      if (f.get("password") !== "CodeQuestDemo") { say("Use the public demo password: CodeQuestDemo"); return; }
+      say(""); approvePreview(""); openPreview(true); return;
+    }
     await run(async () => {
       const r = await fetch(
         "https://cognito-idp.ap-southeast-2.amazonaws.com/",
@@ -147,6 +153,11 @@ export default function LiveLedger() {
       </header>
       {!event ? (
         <p role="status">Opening workspace…</p>
+      ) : preview ? (
+        <section><small>PUBLIC JUDGE DEMO · LOCAL SIMULATION</small><h1>Reimbursement ledger</h1><p>Try approving a fictional expense against a ₹3,000 budget. Changes apply only to this rehearsal.</p>
+        <div className="metrics"><article><small>Event budget</small><strong>{money(300000)}</strong></article><article><small>Remaining</small><strong>{money(winner ? 100000 : 300000)}</strong></article></div>
+        {["Workshop supplies","Stage materials"].map(title=><article className="entry" key={title}><div><b>{title}</b><p>{money(200000)} · {winner===title?"Approved":"Pending"}</p></div><button disabled={winner===title} onClick={()=>{if(winner){say("Insufficient funds. Claim remains pending.");return;}approvePreview(title);say("Approval recorded in this rehearsal.");}}>Approve</button></article>)}
+        <p role="status">{msg}</p><div className="tools"><button onClick={()=>{approvePreview("");say("");}}>Reset demo</button><button onClick={()=>{openPreview(false);say("");}}>Exit demo</button></div></section>
       ) : !token ? (
         <div className="accessLayout">
           <section className="cover">
@@ -184,18 +195,18 @@ export default function LiveLedger() {
               Demo account
               <select
                 name="user"
-                defaultValue="reviewer-a"
-                onChange={() => say("")}
+                value={account}
+                onChange={e=>{chooseAccount(e.target.value);say("");}}
               >
-                <option value="reviewer-a">Reviewer A · Approver</option>
+                <option value="judge">Public judge demo · Practice ledger</option><option value="reviewer-a">Reviewer A · Approver</option>
                 <option value="reviewer-b">Reviewer B · Approver</option>
                 <option value="member">Club member · Submitter</option>
               </select>
             </label>
-            <label htmlFor="demo-password">Account password</label>
+            <label htmlFor="demo-password">{account==="judge"?"Demo password: CodeQuestDemo":"Account password"}</label>
             <div className="passwordBox">
               <input
-                id="demo-password"
+                key={account} defaultValue={account==="judge"?"CodeQuestDemo":""} id="demo-password"
                 name="password"
                 autoComplete="current-password"
                 type={showPassword ? "text" : "password"}
