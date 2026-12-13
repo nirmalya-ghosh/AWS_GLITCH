@@ -551,7 +551,7 @@ export default function Community() {
       profile.maskedEmail || (profile.email ? maskEmail(profile.email) : "your email");
     setOtpDelivery("sending");
     setOtpStatusText(
-      `Sending 6-digit verification code to ${dest} via Gmail API…`,
+      `Sending a verification code to ${dest}…`,
     );
     setBusy(true);
     setError("");
@@ -564,15 +564,18 @@ export default function Community() {
       setOtpDelivery("sent");
       setOtpCooldown(res.cooldownSeconds || 60);
       setOtpStatusText(
-        `Verification code sent successfully to ${dest} via Gmail API (valid for 10 minutes). Check your inbox and spam folder.`,
+        `We sent a verification code to ${dest}. Enter it within 10 minutes. If you don’t see the email, check your spam folder.`,
       );
     } catch (e) {
-      const msg = (e as Error).message;
+      const status = (e as { status?: number })?.status;
       setOtpDelivery("error");
       setOtpStatusText(
-        `Could not send verification code to ${dest}: ${msg}`,
+        status === 429
+          ? "Please wait before requesting another verification code."
+          : status === 401
+            ? "Your session expired. Sign in again to request a verification code."
+            : "We couldn’t send your verification code. Please try again in a moment.",
       );
-      setError(msg);
     } finally {
       setBusy(false);
     }
@@ -597,7 +600,7 @@ export default function Community() {
         profile.maskedEmail || (profile.email ? maskEmail(profile.email) : "");
       setOtpDelivery("sent");
       setOtpStatusText(
-        `A 6-digit verification code was sent to ${dest} via Gmail API. Enter it below to continue.`,
+        `We sent a verification code to ${dest}. Enter it below to continue. If you don’t see the email, check your spam folder.`,
       );
     }
   }, [profile, otpDelivery]);
@@ -1500,11 +1503,7 @@ export default function Community() {
         ) : !profile ? null : !profile.verified ? (
           <section className="otp-panel">
             <h2>Verify your email</h2>
-            <p>
-              Enter the 6-digit verification code sent from our Gmail API sender
-              to masked address <b>{maskedDestination}</b> (valid for 10
-              minutes).
-            </p>
+            <p>Enter the 6-digit code from your email to continue.</p>
             <div
               role="status"
               aria-live="polite"
@@ -1531,8 +1530,8 @@ export default function Community() {
                 {otpDelivery === "sending"
                   ? "Sending code…"
                   : otpCooldown > 0
-                    ? `Resend available in ${otpCooldown}s`
-                    : "Send or resend code"}
+                    ? `Resend in ${otpCooldown}s`
+                    : otpDelivery === "idle" ? "Send code" : "Resend code"}
               </button>
             </div>
             <Form submit={(f) => mutate("verify", { code: f.get("code") })}>

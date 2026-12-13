@@ -217,8 +217,7 @@ export function HowItWorksModal({ open, onClose }: HowItWorksModalProps) {
                   <b>Continue with Google</b> + Email OTP
                 </td>
                 <td>
-                  Federated Google OAuth, Gmail API (<code>gmail.send</code>)
-                  6-digit email OTP onboarding, Main Treasurer club oversight,
+                  Google sign-in, email verification, Main Treasurer club oversight,
                   Sub-Treasurer group creation, read-only group archival (with
                   deletion reserved for empty groups), join &amp; transfer
                   approvals, Review Desk, and Closeout CSV.
