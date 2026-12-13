@@ -577,6 +577,44 @@ async function verify() {
     all.groups.some((g) => g.id === alpha && g.allowed) &&
       all.groups.some((g) => g.id === beta && g.allowed),
   );
+  // Member profile update + Sub-Treasurer application & Main Treasurer approval
+  await op(changed, "update-profile", {
+    displayName: "Pilot Member",
+    department: "Robotics Club",
+    bio: "Handles venue logistics",
+  });
+  await op(changed, "request-role", {
+    reason: "Elected co-treasurer for robotics events",
+  });
+  const pendingSub = await op(founder, "status");
+  const applicant = pendingSub.accounts.find((a) => a.sub === changed.sub);
+  assert.equal(applicant.displayName, "Pilot Member");
+  assert.equal(applicant.roleRequest, "Sub-Treasurer");
+  await op(founder, "assign-role", {
+    sub: changed.sub,
+    role: "Sub-Treasurer",
+    reason: "Approved co-treasurer",
+  });
+  const promoted = await op(changed, "status");
+  assert.equal(promoted.role, "Sub-Treasurer");
+  assert.ok(promoted.notices.some((n) => n.type === "ROLE_UPDATED"));
+  for (const n of promoted.notices) {
+    await op(changed, "dismiss-notice", { id: n.id });
+  }
+  // Delete group beta and confirm connected member receives GROUP_DELETED notice
+  await op(founder, "delete-group", {
+    group: beta,
+    reason: "Beta track merged after fest",
+  });
+  const afterDelete = await op(changed, "status");
+  assert.equal(
+    afterDelete.groups.some((g) => g.id === beta),
+    false,
+  );
+  const delNotice = afterDelete.notices.find((n) => n.type === "GROUP_DELETED");
+  assert.ok(delNotice && /Beta track merged/.test(delNotice.detail));
+  await denied(() => op(changed, "group", {}, { group: beta }), 404);
+  await op(changed, "dismiss-notice", { id: delNotice.id });
   const autoClub = createCommunity({
     db: DynamoDBDocumentClient.from(ddb),
     TableName: testTable,

@@ -38,8 +38,21 @@ type Group = {
 type Account = {
   sub: string;
   email: string;
+  displayName?: string;
+  department?: string;
+  bio?: string;
   role: string | null;
   roleRequest: string | null;
+  roleReason?: string;
+};
+type Notice = {
+  id: string;
+  SK: string;
+  type: string;
+  title: string;
+  detail: string;
+  groupId?: string;
+  timestamp: string;
 };
 type Join = {
   SK: string;
@@ -163,17 +176,22 @@ type Profile = {
   verified: boolean;
   email: string;
   sub: string;
+  displayName?: string;
+  department?: string;
+  bio?: string;
   role: string | null;
   roleRequest: string | null;
+  roleReason?: string;
   groups?: Group[];
   requests?: Join[];
+  notices?: Notice[];
   accounts?: Account[];
   history?: Audit[];
 };
 type GroupView = {
   group: Group;
   manager: boolean;
-  members?: { sub: string; email: string }[];
+  members?: { sub: string; email: string; displayName?: string; department?: string }[];
   history?: Audit[];
 };
 
@@ -243,7 +261,8 @@ export default function Community() {
     | "ledger"
     | "submit"
     | "review"
-    | "history";
+    | "history"
+    | "profile";
   const [section, setSection] = useState<CommunitySection>("groups");
   const shellRef = useRef<HTMLElement>(null);
   const groupBase = "groups/" + groupId,
@@ -292,7 +311,8 @@ export default function Community() {
         s === "ledger" ||
         s === "submit" ||
         s === "review" ||
-        s === "history"
+        s === "history" ||
+        s === "profile"
       ) {
         setSection(s);
       }
@@ -381,6 +401,20 @@ export default function Community() {
   useEffect(() => {
     if (token) void run(() => update(token));
   }, [token, run, update]);
+  useEffect(() => {
+    if (!token) return;
+    const syncOnFocus = () => {
+      if (document.visibilityState === "visible" && !busy) {
+        void update(token).catch(() => {});
+      }
+    };
+    window.addEventListener("focus", syncOnFocus);
+    document.addEventListener("visibilitychange", syncOnFocus);
+    return () => {
+      window.removeEventListener("focus", syncOnFocus);
+      document.removeEventListener("visibilitychange", syncOnFocus);
+    };
+  }, [token, busy, update]);
 
   const activeGroup = profile?.groups?.find(
     (g) => g.id === groupId && g.allowed,
@@ -776,6 +810,13 @@ export default function Community() {
               >
                 Club groups
               </button>
+              <button
+                type="button"
+                className={section === "profile" ? "is-active" : undefined}
+                onClick={() => navigateSection("profile")}
+              >
+                My profile{profile.roleRequest ? " · Pending role" : ""}
+              </button>
               {activeGroup && group && (
                 <button
                   type="button"
@@ -826,6 +867,70 @@ export default function Community() {
               )}
             </nav>
 
+            {(profile.notices?.length ?? 0) > 0 && (
+              <section className="section-page" aria-label="Workspace actions and notifications">
+                <h2>Member notices &amp; next actions</h2>
+                <div className="workspace-cards">
+                  {profile.notices?.map((n) => (
+                    <article key={n.SK}>
+                      <small>{n.type.replaceAll("_", " ")}</small>
+                      <h3>{n.title}</h3>
+                      <p>{n.detail}</p>
+                      <div className="tools">
+                        {n.groupId &&
+                          profile.groups?.some(
+                            (g) => g.id === n.groupId && g.allowed,
+                          ) && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => {
+                                pick(n.groupId!);
+                                navigateSection("group", false, n.groupId!, "");
+                              }}
+                            >
+                              Open group
+                            </button>
+                          )}
+                        {(n.type === "GROUP_DELETED" ||
+                          n.type === "JOIN_REJECTED") && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => navigateSection("groups", false, "", "")}
+                          >
+                            Browse &amp; join another group
+                          </button>
+                        )}
+                        {n.type === "ROLE_UPDATED" && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => navigateSection("profile")}
+                          >
+                            Open My profile
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="secondary-btn"
+                          style={{ width: "auto", marginBottom: 0 }}
+                          disabled={busy}
+                          onClick={() =>
+                            mutate("dismiss-notice", {
+                              id: n.id || n.SK.split("#")[2],
+                            })
+                          }
+                        >
+                          Acknowledge &amp; dismiss
+                        </button>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              </section>
+            )}
+
             {main && section === "oversight" && (
               <section className="section-page" key={section}>
                 <h2>Club oversight</h2>
@@ -837,43 +942,126 @@ export default function Community() {
                         <p>No requests waiting for review.</p>
                       )}
                     {pendingRoles.map((account) => (
-                      <p key={account.sub}>
-                        <a
-                          href="#role-approvals"
-                          onClick={() => {
-                            const details = document.getElementById(
-                              "role-approvals",
-                            ) as HTMLDetailsElement | null;
-                            if (details) details.open = true;
+                      <div key={account.sub} style={{ marginBottom: 14 }}>
+                        <p>
+                          <b>
+                            {account.displayName
+                              ? account.displayName + " (" + account.email + ")"
+                              : account.email}
+                          </b>{" "}
+                          · Sub-Treasurer application
+                          {account.department ? " · " + account.department : ""}
+                        </p>
+                        {account.roleReason && (
+                          <p className="guide-hint">{account.roleReason}</p>
+                        )}
+                        <div className="tools">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              mutate("assign-role", {
+                                sub: account.sub,
+                                role: "Sub-Treasurer",
+                                reason: "Approved via Action queue",
+                              })
+                            }
+                          >
+                            Approve as Sub-Treasurer
+                          </button>
+                          <button
+                            type="button"
+                            className="secondary-btn"
+                            style={{ width: "auto", marginBottom: 0 }}
+                            disabled={busy}
+                            onClick={() =>
+                              mutate("assign-role", {
+                                sub: account.sub,
+                                role: "Member",
+                                reason: "Kept as Member",
+                              })
+                            }
+                          >
+                            Decline
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                    {pendingMemberships.map((r) => {
+                      const targetGroupName =
+                        profile.groups?.find((g) => g.id === r.group)?.name ||
+                        "Group";
+                      return (
+                        <form
+                          key={r.SK}
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            const f = new FormData(e.currentTarget);
+                            const decision =
+                              (
+                                e.nativeEvent as SubmitEvent
+                              ).submitter?.getAttribute("value") || "Approved";
+                            const reasonInput = String(
+                              f.get("reason") || "",
+                            ).trim();
+                            mutate("decide", {
+                              group: r.group,
+                              sub: r.sub,
+                              status: decision,
+                              reason:
+                                reasonInput ||
+                                (decision === "Approved"
+                                  ? "Approved for " + targetGroupName
+                                  : "Declined for " + targetGroupName),
+                            });
                           }}
                         >
-                          {account.email} · Sub-Treasurer request
-                        </a>
-                      </p>
-                    ))}
-                    {pendingMemberships.map((r) => (
-                      <p key={r.SK}>
-                        <button
-                          disabled={busy}
-                          onClick={() => {
-                            pick(r.group);
-                            navigateSection("group", false, r.group, "");
-                            setTimeout(
-                              () =>
-                                document
-                                  .getElementById("membership-requests")
-                                  ?.scrollIntoView(),
-                              400,
-                            );
-                          }}
-                        >
-                          {r.source ? "Transfer" : "Join"} ·{" "}
-                          {profile.groups?.find((g) => g.id === r.group)
-                            ?.name || "Group"}
-                        </button>{" "}
-                        {r.email} · {ageLabel(r.timestamp)}
-                      </p>
-                    ))}
+                          <p>
+                            <b>{r.email}</b> ·{" "}
+                            {r.source ? "Transfer to " : "Join "}
+                            <b>{targetGroupName}</b> · {ageLabel(r.timestamp)}
+                          </p>
+                          <label>
+                            Note for member (optional)
+                            <input
+                              name="reason"
+                              maxLength={500}
+                              placeholder="Approved for group access"
+                            />
+                          </label>
+                          <div className="tools">
+                            <button
+                              type="submit"
+                              value="Approved"
+                              disabled={busy}
+                            >
+                              Approve join
+                            </button>
+                            <button
+                              type="submit"
+                              value="Rejected"
+                              className="secondary-btn"
+                              style={{ width: "auto", marginBottom: 0 }}
+                              disabled={busy}
+                            >
+                              Reject
+                            </button>
+                            <button
+                              type="button"
+                              className="secondary-btn"
+                              style={{ width: "auto", marginBottom: 0 }}
+                              disabled={busy}
+                              onClick={() => {
+                                pick(r.group);
+                                navigateSection("group", false, r.group, "");
+                              }}
+                            >
+                              Open group
+                            </button>
+                          </div>
+                        </form>
+                      );
+                    })}
                   </article>
                   <article>
                     <h3>Oldest unresolved claims</h3>
@@ -986,9 +1174,18 @@ export default function Community() {
                         }
                       >
                         <p>
-                          <b>{a.email}</b> · {a.role || "No role"}
-                          {a.roleRequest ? " · Requested " + a.roleRequest : ""}
+                          <b>
+                            {a.displayName
+                              ? a.displayName + " (" + a.email + ")"
+                              : a.email}
+                          </b>{" "}
+                          · {a.role || "No role"}
+                          {a.department ? " · " + a.department : ""}
+                          {a.roleRequest ? " · Applied for " + a.roleRequest : ""}
                         </p>
+                        {a.roleReason && (
+                          <p className="guide-hint">Application note: {a.roleReason}</p>
+                        )}
                         <label>
                           Assigned role
                           <select
@@ -1196,43 +1393,73 @@ export default function Community() {
                         )
                         .sort((a, b) => a.timestamp.localeCompare(b.timestamp))
                         .map((r) => (
-                          <Form
+                          <form
                             key={r.SK}
-                            submit={(f) =>
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              const f = new FormData(e.currentTarget);
+                              const decision =
+                                (
+                                  e.nativeEvent as SubmitEvent
+                                ).submitter?.getAttribute("value") || "Approved";
+                              const reasonVal = String(
+                                f.get("reason") || "",
+                              ).trim();
                               mutate("decide", {
                                 group: groupId,
                                 sub: r.sub,
-                                status: f.get("status"),
-                                reason: f.get("reason"),
-                              })
-                            }
+                                status: decision,
+                                reason:
+                                  reasonVal ||
+                                  (decision === "Approved"
+                                    ? "Approved for group access"
+                                    : "Join request declined"),
+                              });
+                            }}
                           >
                             <p>
-                              {r.email} · {r.source ? "Transfer" : "Join"} ·{" "}
+                              <b>{r.email}</b> ·{" "}
+                              {r.source ? "Transfer" : "Join"} ·{" "}
                               {new Date(r.timestamp).toLocaleDateString()}
                             </p>
                             <label>
-                              Decision
-                              <select name="status">
-                                <option>Approved</option>
-                                <option>Rejected</option>
-                              </select>
+                              Note for member (optional)
+                              <input
+                                name="reason"
+                                maxLength={500}
+                                placeholder="Approved for group access"
+                              />
                             </label>
-                            <label>
-                              Reason
-                              <input name="reason" required maxLength={500} />
-                            </label>
-                            <button disabled={busy || activeGroup.archived}>
-                              Save decision
-                            </button>
-                          </Form>
+                            <div className="tools">
+                              <button
+                                type="submit"
+                                value="Approved"
+                                disabled={busy || activeGroup.archived}
+                              >
+                                Approve join
+                              </button>
+                              <button
+                                type="submit"
+                                value="Rejected"
+                                className="secondary-btn"
+                                style={{ width: "auto", marginBottom: 0 }}
+                                disabled={busy || activeGroup.archived}
+                              >
+                                Reject
+                              </button>
+                            </div>
+                          </form>
                         ))}
                     </details>
                     <details>
                       <summary>Group members</summary>
                       {group.members?.map((m) => (
                         <div className="tools" key={m.sub}>
-                          <p>{m.email}</p>
+                          <p>
+                            <b>{m.displayName || m.email}</b>
+                            {m.displayName ? " (" + m.email + ")" : ""}
+                            {m.department ? " · " + m.department : ""}
+                          </p>
                           <button
                             disabled={busy || activeGroup.archived}
                             onClick={() =>
@@ -1250,6 +1477,58 @@ export default function Community() {
                     <details>
                       <summary>Group administration history</summary>
                       <History rows={group.history || []} />
+                    </details>
+                    <details>
+                      <summary>Delete group &amp; notify members</summary>
+                      <p className="desk-warning">
+                        Deleting <b>{group.group.name}</b> permanently removes
+                        the group, closes memberships and pending join requests,
+                        and posts an action notification to every connected
+                        member.
+                      </p>
+                      <Form
+                        submit={(f) => {
+                          if (f.get("confirmDelete") !== "on") {
+                            setError(
+                              "Check the confirmation box before deleting this group.",
+                            );
+                            return;
+                          }
+                          void run(async () => {
+                            await request(token, "delete-group", {
+                              group: groupId,
+                              reason: f.get("reason"),
+                            });
+                            pick("");
+                            await update(token);
+                            setMessage(
+                              "Group deleted and connected members notified.",
+                            );
+                            navigateSection(
+                              main ? "oversight" : "groups",
+                              false,
+                              "",
+                              "",
+                            );
+                          });
+                        }}
+                      >
+                        <label>
+                          Reason sent to connected members
+                          <input
+                            name="reason"
+                            required
+                            maxLength={500}
+                            placeholder="e.g., Merged into Technical Events or event concluded"
+                          />
+                        </label>
+                        <label className="desk-check">
+                          <input type="checkbox" name="confirmDelete" /> I
+                          confirm permanent deletion of {group.group.name} and
+                          notification of all connected members.
+                        </label>
+                        <button disabled={busy}>Delete group permanently</button>
+                      </Form>
                     </details>
                     {!activeGroup.archived && (
                       <details>
@@ -1897,6 +2176,119 @@ export default function Community() {
                     <History rows={[...desk.audit].reverse()} />
                   </section>
                 )}
+            {section === "profile" && (
+              <section className="section-page" key={section}>
+                <h2>My profile &amp; role</h2>
+                <p className="guide-hint">
+                  Signed in as <b>{profile.email}</b> · Current role:{" "}
+                  <span className="approved">{profile.role}</span>
+                </p>
+                <div className="workspace-cards">
+                  <article>
+                    <h3>Update member details</h3>
+                    <Form
+                      key={
+                        (profile.displayName || "") +
+                        "|" +
+                        (profile.department || "") +
+                        "|" +
+                        (profile.bio || "")
+                      }
+                      submit={(f) =>
+                        mutate("update-profile", {
+                          displayName: f.get("displayName"),
+                          department: f.get("department"),
+                          bio: f.get("bio"),
+                        })
+                      }
+                    >
+                      <label>
+                        Display name
+                        <input
+                          name="displayName"
+                          required
+                          maxLength={100}
+                          defaultValue={profile.displayName || ""}
+                          placeholder="e.g., Arthit Sen"
+                        />
+                      </label>
+                      <label>
+                        Department or club role
+                        <input
+                          name="department"
+                          maxLength={120}
+                          defaultValue={profile.department || ""}
+                          placeholder="e.g., Computer Science · Year 3"
+                        />
+                      </label>
+                      <label>
+                        Bio / Responsibilities
+                        <input
+                          name="bio"
+                          maxLength={300}
+                          defaultValue={profile.bio || ""}
+                          placeholder="Optional notes for treasurers"
+                        />
+                      </label>
+                      <button disabled={busy}>Save profile info</button>
+                    </Form>
+                  </article>
+                  <article>
+                    <h3>Sub-Treasurer promotion</h3>
+                    {profile.role === "Main Treasurer" ? (
+                      <p>
+                        You are the <b>Main Treasurer</b> with full club-wide
+                        oversight and role approval authority.
+                      </p>
+                    ) : profile.role === "Sub-Treasurer" ? (
+                      <p>
+                        <span className="approved">Approved Sub-Treasurer</span>{" "}
+                        — You can create groups, review group join requests,
+                        manage events, and approve claims in your assigned
+                        groups.
+                      </p>
+                    ) : profile.roleRequest === "Sub-Treasurer" ? (
+                      <>
+                        <p>
+                          <span className="pending">Pending approval</span> —
+                          Your Sub-Treasurer application is awaiting Main
+                          Treasurer review.
+                        </p>
+                        {profile.roleReason && (
+                          <p className="guide-hint">
+                            Application note: {profile.roleReason}
+                          </p>
+                        )}
+                      </>
+                    ) : (
+                      <Form
+                        submit={(f) =>
+                          mutate("request-role", {
+                            reason: f.get("reason"),
+                          })
+                        }
+                      >
+                        <p>
+                          Apply to become a <b>Sub-Treasurer</b> so you can
+                          create groups, manage events, and review claims once
+                          approved by the Main Treasurer.
+                        </p>
+                        <label>
+                          Reason for Sub-Treasurer access
+                          <input
+                            name="reason"
+                            required
+                            maxLength={500}
+                            placeholder="e.g., Elected co-treasurer for Typhoon Coder"
+                          />
+                        </label>
+                        <button disabled={busy}>Apply for Sub-Treasurer</button>
+                      </Form>
+                    )}
+                  </article>
+                </div>
+              </section>
+            )}
             {section === "history" && activeGroup && ledger && (
               <section className="section-page" key={section}>
                 <div className="section-page-head">

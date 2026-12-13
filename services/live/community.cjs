@@ -106,6 +106,25 @@ function createCommunity({
       fail(400, "Enter valid text");
     return value.trim();
   };
+  const optionalText = (value, max = 300) => {
+    if (value === undefined || value === null || value === "") return "";
+    if (typeof value !== "string" || value.length > max)
+      fail(400, "Text exceeds " + max + " characters");
+    return value.trim();
+  };
+  const notice = (sub, type, title, detail, groupId = "") => {
+    const id = randomUUID();
+    return put({
+      ...key("NOTICE#" + sub + "#" + id),
+      id,
+      sub,
+      type,
+      title,
+      detail,
+      groupId,
+      timestamp: stamp(),
+    });
+  };
   const digest = (sub, email, nonce, code) =>
     createHmac("sha256", otpSecret)
       .update(JSON.stringify([sub, email, nonce, code]))
@@ -342,21 +361,43 @@ function createCommunity({
         verified: true,
         email: user.email,
         sub: user.sub,
+        displayName: profile.displayName || "",
+        department: profile.department || "",
+        bio: profile.bio || "",
         role: profile.role,
         roleRequest: profile.roleRequest,
+        roleReason: profile.roleReason || "",
         groups,
         requests,
+        notices: [...rows.values()]
+          .filter((r) => r.SK.startsWith("NOTICE#" + user.sub + "#"))
+          .sort((a, b) => b.timestamp.localeCompare(a.timestamp)),
         history: admin
           ? [...rows.values()]
               .filter((r) => r.SK.startsWith("HISTORY#"))
               .sort((a, b) => b.timestamp.localeCompare(a.timestamp))
           : [],
-        accounts: relevant.map(({ sub, email, role, roleRequest }) => ({
-          sub,
-          email,
-          role,
-          roleRequest,
-        })),
+        accounts: relevant.map(
+          ({
+            sub,
+            email,
+            displayName,
+            department,
+            bio,
+            role,
+            roleRequest,
+            roleReason,
+          }) => ({
+            sub,
+            email,
+            displayName: displayName || "",
+            department: department || "",
+            bio: bio || "",
+            role,
+            roleRequest,
+            roleReason: roleReason || "",
+          }),
+        ),
       };
     }
     if (!verified) fail(403, "Verify your email first");
@@ -377,21 +418,87 @@ function createCommunity({
         { Put: { TableName, Item: account } },
         audit(user.sub, "Role selected: " + body.role, "", user.sub),
       );
+    } else if (op === "update-profile") {
+      const displayName = text(body.displayName, 100);
+      const department = optionalText(body.department, 120);
+      const bio = optionalText(body.bio, 300);
+      await save(
+        snapshot,
+        {
+          Put: {
+            TableName,
+            Item: {
+              ...profile,
+              displayName,
+              department,
+              bio,
+              updatedAt: stamp(),
+            },
+          },
+        },
+        audit(user.sub, "Profile updated", "", user.sub),
+      );
+    } else if (op === "request-role") {
+      if (profile.role !== "Member")
+        fail(409, "Only Member accounts can apply for Sub-Treasurer");
+      if (profile.roleRequest === "Sub-Treasurer")
+        fail(409, "Your Sub-Treasurer application is already pending review");
+      const roleReason =
+        optionalText(body.reason, 500) || "Applied for Sub-Treasurer role";
+      await save(
+        snapshot,
+        {
+          Put: {
+            TableName,
+            Item: {
+              ...profile,
+              roleRequest: "Sub-Treasurer",
+              roleReason,
+            },
+          },
+        },
+        audit(user.sub, "Sub-Treasurer promotion requested", "", user.sub),
+      );
+    } else if (op === "dismiss-notice") {
+      if (!validId(body.id)) fail(400, "Invalid notice ID");
+      const targetKey = key("NOTICE#" + user.sub + "#" + body.id);
+      if (!rows.has(targetKey.SK)) fail(404, "Notice unavailable");
+      await save(snapshot, del(targetKey));
     } else if (op === "assign-role") {
       if (!main || body.sub === user.sub)
         fail(403, "Another Main Treasurer must manage this account");
       const target = rows.get("USER#" + body.sub);
       if (!target || !roles.includes(body.role))
         fail(400, "Invalid account or role");
+      const noteText = optionalText(body.reason, 300);
+      const changed =
+        target.role !== body.role || Boolean(target.roleRequest);
       await save(
         snapshot,
         {
           Put: {
             TableName,
-            Item: { ...target, role: body.role, roleRequest: null },
+            Item: {
+              ...target,
+              role: body.role,
+              roleRequest: null,
+              roleReason: "",
+            },
           },
         },
         audit(user.sub, "Role granted: " + body.role, "", target.sub),
+        ...(changed
+          ? [
+              notice(
+                target.sub,
+                "ROLE_UPDATED",
+                "Role updated to " + body.role,
+                "Updated by " +
+                  user.email +
+                  (noteText ? " · " + noteText : ""),
+              ),
+            ]
+          : []),
       );
     } else if (op === "create-group") {
       if (!staff) fail(403, "Treasurer role required");
@@ -453,10 +560,15 @@ function createCommunity({
       const members = a.manager
         ? [...rows.values()]
             .filter((r) => r.SK.startsWith("MEMBERSHIP#" + groupId + "#"))
-            .map((r) => ({
-              sub: r.sub,
-              email: rows.get("USER#" + r.sub)?.email || r.sub,
-            }))
+            .map((r) => {
+              const memberUser = rows.get("USER#" + r.sub);
+              return {
+                sub: r.sub,
+                email: memberUser?.email || r.sub,
+                displayName: memberUser?.displayName || "",
+                department: memberUser?.department || "",
+              };
+            })
         : undefined;
       const history = a.manager
         ? [...rows.values()]
@@ -487,6 +599,7 @@ function createCommunity({
           !["Approved", "Rejected"].includes(body.status)
         )
           fail(409, "Request is no longer pending");
+        const decisionReason = text(body.reason, 500);
         const changes = [
           {
             Put: {
@@ -494,7 +607,7 @@ function createCommunity({
               Item: {
                 ...req,
                 status: body.status,
-                reason: text(body.reason, 500),
+                reason: decisionReason,
                 decidedAt: stamp(),
                 decidedBy: user.sub,
               },
@@ -517,6 +630,16 @@ function createCommunity({
         await save(
           snapshot,
           ...changes,
+          notice(
+            req.sub,
+            "JOIN_" + body.status.toUpperCase(),
+            (req.source ? "Transfer " : "Group join ") +
+              body.status.toLowerCase() +
+              ": " +
+              group.name,
+            "Reviewed by " + user.email + " · " + decisionReason,
+            body.status === "Approved" ? groupId : "",
+          ),
           audit(
             user.sub,
             (req.source ? "Transfer " : "Join ") + body.status,
@@ -533,6 +656,48 @@ function createCommunity({
                 ),
               ]
             : []),
+        );
+      } else if (op === "delete-group") {
+        const reason = text(body.reason, 500);
+        const memberRows = [...rows.values()].filter((r) =>
+          r.SK.startsWith("MEMBERSHIP#" + groupId + "#"),
+        );
+        const requestRows = [...rows.values()].filter((r) =>
+          r.SK.startsWith("REQUEST#" + groupId + "#"),
+        );
+        const affectedSubs = new Set([
+          ...memberRows.map((r) => r.sub),
+          ...requestRows.map((r) => r.sub),
+          ...(group.managers || []),
+        ]);
+        affectedSubs.delete(user.sub);
+        const deletions = [
+          del(key(groupKey(groupId))),
+          ...memberRows.map((r) => del(key(r.SK))),
+          ...requestRows.map((r) => del(key(r.SK))),
+        ];
+        const memberNotices = [...affectedSubs].map((sub) =>
+          notice(
+            sub,
+            "GROUP_DELETED",
+            "Group deleted: " + group.name,
+            "Deleted by " +
+              user.email +
+              " · Reason: " +
+              reason +
+              ". Your membership and pending requests for this group were closed.",
+          ),
+        );
+        await save(
+          snapshot,
+          ...deletions,
+          ...memberNotices,
+          audit(
+            user.sub,
+            "Group deleted: " + group.name + " (" + reason + ")",
+            groupId,
+            [...affectedSubs].join(","),
+          ),
         );
       } else if (op === "remove") {
         if (!rows.has(memberKey(groupId, body.sub)))
