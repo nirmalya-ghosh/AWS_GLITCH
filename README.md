@@ -27,7 +27,7 @@ The production smoke check covered both routes and the demo notification flow. L
 2. [Website Experience & End-to-End User Workflow](#2-website-experience--end-to-end-user-workflow)
 3. [Page-by-Page & Function-by-Function Website Reference](#3-page-by-page--function-by-function-website-reference)
    - [3.1 Global Navigation, Modals & Shared Controls](#31-global-navigation-modals--shared-controls)
-   - [3.2 Public Live AWS Demo & Offline Rehearsal Pages (`/`)](#32-public-live-aws-demo--offline-rehearsal-pages-)
+   - [3.2 Event Workspace and Judge Sandbox](#32-event-workspace-and-judge-sandbox)
    - [3.3 Authenticated Community Workspace Pages (`/community/`)](#33-authenticated-community-workspace-pages-community)
    - [3.4 Extended Monorepo Enterprise UI (`APP_MODE=local`)](#34-extended-monorepo-enterprise-ui-app_modelocal)
 4. [System Architecture & Auth Topology](#4-system-architecture--auth-topology)
@@ -56,7 +56,7 @@ Campus clubs lose receipts across group chats, leave members waiting weeks witho
 
 ## 2. Website Experience & End-to-End User Workflow
 
-The deployed Next.js frontend ([`apps/web`](apps/web)) exposes three distinct workflows tailored for live AWS judging, real multi-group club operations, and offline rehearsal:
+The deployed Next.js frontend exposes the judge sandbox and the Community Workspace.
 
 1. **Public Event Workspace** runs the three-persona judge sandbox in the browser. The legacy AWS event API is covered separately in the backend reference.
 
@@ -140,28 +140,20 @@ Every route and section in Club Treasury opens on its own focused view (synced v
 
 ---
 
-### 3.2 Public Live AWS Demo & Offline Rehearsal Pages (`/`)
+### 3.2 Event Workspace and Judge Sandbox
 
-The AWS event controls below document the legacy event flow. The current public sandbox uses browser state and the three persona chooser. Implemented in [`apps/web/src/components/LiveLedger.tsx`](apps/web/src/components/LiveLedger.tsx):
+| Area | Functions |
+| --- | --- |
+| Entry and personas | Choose Member, Sub-Treasurer, or Main Treasurer. Load the pre-seeded scenario or start with an empty workspace. |
+| Oversight, groups and events | Review budget shortfalls, role requests and memberships, create events, and inspect funding order. |
+| Claims and Review Desk | Submit claims and receipts, review budget impact and duplicate matches, approve, reject, or ask for clarification. |
+| Notifications and history | Open related records and confirm decisions. Review activity and export approved expenses. |
 
-| Page / Section (`?section=`) | Available Roles | Functions & Controls on That Page |
-|---|---|---|
-| **Sign-In & Judge Role Chooser** | Unauthenticated | Role quick-pick pills (`treasurer`, `member`, `reviewer-a`, `reviewer-b`), single public judge password input (`CodeQuest#2026`) with show/hide toggle, pre-targeted event indicator, Cognito `USER_PASSWORD_AUTH` login, and **Or open offline practice simulation (no sign-in)**. |
-| **Offline Practice Simulation** | Local Judge (`judge` / `CodeQuestDemo`) | Zero-backend browser rehearsal with a ₹3,000.00 meter, **`Mandatory safety permit`** (₹2,000.00), **`Optional souvenir gifts`** (₹2,000.00), priority enforcement, **Reset demo**, and **Exit demo**. |
-| **Toolbar Controls** | All authenticated roles | **Assigned event** switcher (`Campus TechFest — Judge Demo` and `Campus TechFest — Fresh Replay`), **Copy demo link** (`?event=...&section=review&claim=...`), **Refresh ledger**, and **Sign out**. |
-| **`overview` (`Budget overview`)** | All authenticated roles | **Next Action** hero card (`Reply to clarification` or `Submit expense` for `Member`; `Review next claim` straight into Review Desk for `Approver`/`Treasurer`), **Copy demo link**, live **Budget / Remaining / Pending claims** cards, and 1-click page navigation cards. |
-| **`submit` (`Submit a claim`)** | `Member` | Create a new claim with description, purpose, optional deadline, INR amount (stored in integer paise), and optional `ReceiptFileField` upload to private Sydney S3 with automatic server SHA-256 hashing. |
-| **`claims` (`Claims`)** | All authenticated roles | Lists event claims with status pills, reviewer feedback notes, private S3 **Download receipt**, **Open Review Desk** (reviewers/treasurers), inline **Send clarification** + replacement `ReceiptFileField` (`Member` when status is `Clarification requested`), or quick approve/clarify/reject controls. |
-| **`priorities` (`Event funding order`)** | `Treasurer`, `Approver` | Displays `rankWork()` output (`priority.cjs`): Naive Bayes operational importance score, deadline urgency points, integer-paise amount, and greedy `Fund` vs `Defer` cutoff against remaining balance. |
-| **`review` (`Treasurer Review Desk`)** | `Treasurer`, `Approver` | Auto-opens on `?section=review&claim=...`; displays server-calculated `Allocated`, `Approved`, `Pending`, `Available`, `Other pending` stats; shows live private S3 PDF/image/TXT receipt preview + download; shows **Exact file matches** + required acknowledgement checkbox; displays projected balance next to **Approve funding**; supports **Request clarification** / **Reject**; and renders the claim's immutable `AUDIT#` timeline. |
-| **`controls` (`Treasurer controls`)** | `Treasurer` | Expandable forms to **Create an event**, **Manage assigned accounts** (`members` / `approvers` usernames), **Adjust event budget** (blocked with `400` if below spent amount), inspect cross-event **Club funding priorities**, and download formula-safe **`event-closeout.csv`**. |
-| **`history` (`Decision history`)** | All authenticated roles | Chronological feed of every `AUDIT#` record for the active event (creation, access edits, budget changes, submissions, clarifications, duplicate-acknowledged approvals, rejections). |
-
----
+The sandbox stores state in the browser tab. The separate Cognito-protected AWS event API is covered in sections 4 and 5.
 
 ### 3.3 Authenticated Community Workspace Pages (`/community/`)
 
-The AWS event controls below document the legacy event flow. The current public sandbox uses browser state and the three persona chooser. Implemented in [`apps/web/src/app/community/page.tsx`](apps/web/src/app/community/page.tsx):
+Implemented in [`apps/web/src/app/community/page.tsx`](apps/web/src/app/community/page.tsx):
 
 | Page / View (`?section=`) | Available Roles | Functions & Controls on That Page |
 |---|---|---|
