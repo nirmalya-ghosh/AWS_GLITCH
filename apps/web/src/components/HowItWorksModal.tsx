@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from "react";
 import { Lock, X } from "lucide-react";
+import { GitHubRepoLink } from "@/components/GitHubRepoLink";
 
 type HowItWorksModalProps = {
   open: boolean;
@@ -239,6 +240,7 @@ export function HowItWorksModal({ open, onClose }: HowItWorksModalProps) {
         </p>
 
         <div className="how-modal-foot">
+          <GitHubRepoLink />
           <button type="button" onClick={onClose}>
             Close guide &amp; return to workspace
           </button>

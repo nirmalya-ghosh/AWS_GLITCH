@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, FormEvent } from "react";
 import { HowItWorksModal } from "@/components/HowItWorksModal";
+import { GitHubRepoLink } from "@/components/GitHubRepoLink";
 const base = process.env.NEXT_PUBLIC_API_URL!;
 const client = process.env.NEXT_PUBLIC_COGNITO_CLIENT_ID!;
 const money = (n: number) =>
@@ -415,6 +416,7 @@ export default function LiveLedger() {
               CodeQuest <em>/</em> AWS GLITCH
             </>
           )}
+          <GitHubRepoLink compact />
         </span>
       </header>
       {!event ? (

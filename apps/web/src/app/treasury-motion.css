@@ -140,17 +140,25 @@ body:has(.live) {
   color: #9ecbb8;
 }
 
-.live .mast-links a {
+.live .mast-links a,
+.github-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
   color: #a7f3d0;
   text-decoration: none;
   padding: 7px 13px;
+  min-height: 36px;
   border-radius: 999px;
   border: 1px solid rgba(110, 231, 183, 0.22);
   background: rgba(16, 185, 129, 0.08);
+  font-size: 13px;
+  font-weight: 650;
   transition: background-color 0.2s, border-color 0.2s, transform 0.2s, color 0.2s;
 }
 
-.live .mast-links a:hover {
+.live .mast-links a:hover,
+.github-link:hover {
   background: rgba(16, 185, 129, 0.18);
   border-color: rgba(110, 231, 183, 0.45);
   color: #ffffff;
@@ -1337,9 +1345,17 @@ iframe.desk-receipt {
   font-weight: 600;
 }
 
+.how-modal-dialog a.github-link {
+  text-decoration: none;
+  color: #d1fae5;
+}
+
 .how-modal-foot {
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
   padding-top: 14px;
   border-top: 1px solid rgba(110, 231, 183, 0.18);
 }

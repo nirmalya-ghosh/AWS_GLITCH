@@ -10,6 +10,7 @@ import {
 } from "react";
 import { Landmark, ShieldCheck, Users, Wallet } from "lucide-react";
 import { HowItWorksModal } from "@/components/HowItWorksModal";
+import { GitHubRepoLink } from "@/components/GitHubRepoLink";
 
 const api = process.env.NEXT_PUBLIC_API_URL;
 const domain = process.env.NEXT_PUBLIC_COMMUNITY_COGNITO_DOMAIN;
@@ -685,6 +686,7 @@ export default function Community() {
             How it works
           </button>
           <a href="/">Practice and existing demo</a>
+          <GitHubRepoLink compact />
         </span>
       </header>
       <section className="workspace-hero">
