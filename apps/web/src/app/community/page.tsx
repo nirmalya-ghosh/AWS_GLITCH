@@ -29,7 +29,23 @@ const api = process.env.NEXT_PUBLIC_API_URL;
 const domain = process.env.NEXT_PUBLIC_COMMUNITY_COGNITO_DOMAIN;
 const client = process.env.NEXT_PUBLIC_COMMUNITY_CLIENT_ID;
 const enabled = Boolean(api && domain && client);
-const keys = { token: "club-community-token", login: "club-community-oauth" };
+const keys = {
+  token: "club-community-token",
+  refresh: "club-community-refresh",
+  login: "club-community-oauth",
+  quickRefresh: "club-community-quick-refresh",
+  quickEmail: "club-community-quick-email",
+};
+function parseJwtClaims(jwt?: string): { exp?: number; email?: string } {
+  if (!jwt) return {};
+  try {
+    const payload = jwt.split(".")[1];
+    if (!payload) return {};
+    return JSON.parse(atob(payload.replace(/-/g, "+").replace(/_/g, "/")));
+  } catch {
+    return {};
+  }
+}
 const money = (n: number) =>
   (n / 100).toLocaleString("en-IN", { style: "currency", currency: "INR" });
 const paise = (value: FormDataEntryValue | null) =>
@@ -227,20 +243,78 @@ type GroupView = {
   history?: Audit[];
 };
 
+let refreshInFlight: Promise<string | null> | null = null;
+async function refreshCommunityTokens(
+  overrideRefreshToken?: string,
+): Promise<string | null> {
+  if (typeof window === "undefined" || !domain || !client) return null;
+  const rt =
+    overrideRefreshToken || sessionStorage.getItem(keys.refresh) || "";
+  if (!rt) return null;
+  if (!overrideRefreshToken && refreshInFlight) return refreshInFlight;
+  const runRefresh = (async () => {
+    try {
+      const response = await fetch(domain + "/oauth2/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "refresh_token",
+          client_id: client,
+          refresh_token: rt,
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.id_token) return null;
+      sessionStorage.setItem(keys.token, data.id_token);
+      sessionStorage.setItem(keys.refresh, data.refresh_token || rt);
+      sessionStorage.removeItem(keys.quickRefresh);
+      const email = parseJwtClaims(data.id_token).email;
+      if (email) sessionStorage.setItem(keys.quickEmail, email);
+      window.dispatchEvent(
+        new CustomEvent("club-community-token-refreshed", {
+          detail: data.id_token,
+        }),
+      );
+      return data.id_token as string;
+    } catch {
+      return null;
+    } finally {
+      refreshInFlight = null;
+    }
+  })();
+  if (!overrideRefreshToken) refreshInFlight = runRefresh;
+  return runRefresh;
+}
+
 async function request<T>(
   token: string,
   path: string,
   body?: object,
 ): Promise<T> {
-  const response = await fetch(api + "/community/" + path, {
-    method: body ? "POST" : "GET",
-    headers: {
-      Authorization: "Bearer " + token,
-      ...(body ? { "Content-Type": "application/json" } : {}),
-    },
-    body: body ? JSON.stringify(body) : undefined,
-    cache: "no-store",
-  });
+  let activeToken = token;
+  const exp = parseJwtClaims(activeToken).exp;
+  if (exp && exp * 1000 - Date.now() < 90_000) {
+    const refreshed = await refreshCommunityTokens();
+    if (refreshed) activeToken = refreshed;
+  }
+  const sendFetch = (bearer: string) =>
+    fetch(api + "/community/" + path, {
+      method: body ? "POST" : "GET",
+      headers: {
+        Authorization: "Bearer " + bearer,
+        ...(body ? { "Content-Type": "application/json" } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+      cache: "no-store",
+    });
+  let response = await sendFetch(activeToken);
+  if (response.status === 401) {
+    const refreshed = await refreshCommunityTokens();
+    if (refreshed) {
+      activeToken = refreshed;
+      response = await sendFetch(activeToken);
+    }
+  }
   const result = await response.json();
   if (response.status === 401)
     throw Object.assign(Error("Session expired. Sign in with Google again."), {
@@ -287,6 +361,7 @@ export default function Community() {
     [error, setError] = useState("");
   const [howOpen, setHowOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
+  const [quickEmail, setQuickEmail] = useState("");
   const seenNotifSigRef = useRef("");
   const [otpDelivery, setOtpDelivery] = useState<
     "idle" | "sending" | "sent" | "error"
@@ -396,6 +471,7 @@ export default function Community() {
       }
       if (!code) {
         setToken(sessionStorage.getItem(keys.token) || "");
+        setQuickEmail(sessionStorage.getItem(keys.quickEmail) || "");
         return;
       }
       const pending = sessionStorage.getItem(keys.login);
@@ -420,10 +496,35 @@ export default function Community() {
       if (!response.ok || !data.id_token)
         throw Error("Could not finish Google sign-in. Try again.");
       sessionStorage.setItem(keys.token, data.id_token);
+      if (data.refresh_token)
+        sessionStorage.setItem(keys.refresh, data.refresh_token);
+      sessionStorage.removeItem(keys.quickRefresh);
+      const email = parseJwtClaims(data.id_token).email || "";
+      if (email) {
+        sessionStorage.setItem(keys.quickEmail, email);
+        setQuickEmail(email);
+      }
       setToken(data.id_token);
     };
     void run(restore);
+    const onRefreshed = (ev: Event) => {
+      const next = (ev as CustomEvent<string>).detail;
+      if (next) setToken(next);
+    };
+    window.addEventListener("club-community-token-refreshed", onRefreshed);
+    return () =>
+      window.removeEventListener("club-community-token-refreshed", onRefreshed);
   }, [run]);
+  useEffect(() => {
+    if (!token) return;
+    const exp = parseJwtClaims(token).exp;
+    if (!exp) return;
+    const delay = Math.max(15_000, exp * 1000 - Date.now() - 180_000);
+    const timer = setTimeout(() => {
+      void refreshCommunityTokens();
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [token]);
   const autoOtpRef = useRef("");
   const maskedDestination =
     profile?.maskedEmail || (profile?.email ? maskEmail(profile.email) : "");
@@ -564,7 +665,7 @@ export default function Community() {
     };
   }, [profile, token, run]);
 
-  async function login() {
+  async function startGoogleOAuth() {
     const verifier = encode(crypto.getRandomValues(new Uint8Array(32))),
       state = encode(crypto.getRandomValues(new Uint8Array(24)));
     const challenge = encode(
@@ -591,13 +692,59 @@ export default function Community() {
         }),
     );
   }
+  async function login() {
+    const quickRt = sessionStorage.getItem(keys.quickRefresh);
+    if (quickRt) {
+      const resumed = await refreshCommunityTokens(quickRt);
+      if (resumed) {
+        setToken(resumed);
+        setMessage("Signed back in automatically with your previous Google email.");
+        return;
+      }
+      sessionStorage.removeItem(keys.quickRefresh);
+    }
+    await startGoogleOAuth();
+  }
   function logout() {
+    const activeRt = sessionStorage.getItem(keys.refresh);
+    const activeEmail = profile?.email || parseJwtClaims(token).email || "";
+    if (activeRt) sessionStorage.setItem(keys.quickRefresh, activeRt);
+    if (activeEmail) {
+      sessionStorage.setItem(keys.quickEmail, activeEmail);
+      setQuickEmail(activeEmail);
+    }
     sessionStorage.removeItem(keys.token);
+    sessionStorage.removeItem(keys.refresh);
     sessionStorage.removeItem(keys.login);
     for (let i = sessionStorage.length - 1; i >= 0; i--) {
       const k = sessionStorage.key(i);
       if (k?.startsWith("club-otp-auto:")) sessionStorage.removeItem(k);
     }
+    seenNotifSigRef.current = "";
+    setNotifOpen(false);
+    setDesk(undefined);
+    setDeskReceipt(undefined);
+    setGroupData(undefined);
+    setEvents([]);
+    setLedger(undefined);
+    setClub([]);
+    setProfile(undefined);
+    setGroup("");
+    setEvent("");
+    setToken("");
+    setMessage(
+      activeEmail
+        ? `Signed out of ${activeEmail}. Click Continue with Google anytime to sign back into that account automatically.`
+        : "Signed out cleanly.",
+    );
+  }
+  function switchGoogleAccount() {
+    sessionStorage.removeItem(keys.token);
+    sessionStorage.removeItem(keys.refresh);
+    sessionStorage.removeItem(keys.quickRefresh);
+    sessionStorage.removeItem(keys.quickEmail);
+    sessionStorage.removeItem(keys.login);
+    setQuickEmail("");
     location.assign(
       domain +
         "/logout?" +
@@ -1154,9 +1301,31 @@ export default function Community() {
           <article>
             <ShieldCheck size={24} />
             <h2>Sign in to your club</h2>
-            <button disabled={busy} onClick={() => run(login)}>
-              Continue with Google
-            </button>
+            {quickEmail && (
+              <p className="guide-hint">
+                Previously signed-in Google account ready: <b>{quickEmail}</b>.
+                Clicking <b>Continue with Google</b> will sign you back in
+                automatically.
+              </p>
+            )}
+            <div className="tools">
+              <button disabled={busy} onClick={() => run(login)}>
+                {quickEmail
+                  ? `Continue with Google (${quickEmail})`
+                  : "Continue with Google"}
+              </button>
+              {quickEmail && (
+                <button
+                  type="button"
+                  className="secondary-btn"
+                  style={{ width: "auto", marginBottom: 0 }}
+                  disabled={busy}
+                  onClick={switchGoogleAccount}
+                >
+                  Use a different Google account
+                </button>
+              )}
+            </div>
           </article>
         ) : !profile ? null : !profile.verified ? (
           <section className="otp-panel">

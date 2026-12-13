@@ -118,6 +118,15 @@ function receiptBlob(receipt: Receipt) {
     { type: receipt.type || "application/octet-stream" },
   );
 }
+function parseJwtClaims(jwt: string): Record<string, unknown> {
+  try {
+    return JSON.parse(
+      atob(jwt.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")),
+    ) as Record<string, unknown>;
+  } catch {
+    return {};
+  }
+}
 export default function LiveLedger() {
   const [event, setEvent] = useState(""),
     [token, login] = useState(""),
@@ -126,6 +135,8 @@ export default function LiveLedger() {
     [msg, say] = useState("");
   const [showPassword, show] = useState(false);
   const [usernameInput, setUsernameInput] = useState("treasurer");
+  const [quickUser, setQuickUser] = useState("");
+  const refreshInFlightRef = useRef<Promise<string> | null>(null);
   const [preview, openPreview] = useState(false),
     [winner, approvePreview] = useState("");
   const [directory, setDirectory] = useState<{ id: string; name: string }[]>(
@@ -155,11 +166,16 @@ export default function LiveLedger() {
     | "history";
   const [section, setSection] = useState<LiveSection>("overview");
   const shellRef = useRef<HTMLElement>(null);
-  const groups: string[] = token
-    ? JSON.parse(
-        atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")),
-      )["cognito:groups"] || []
+  const tokenClaims = token ? parseJwtClaims(token) : {};
+  const groups: string[] = Array.isArray(tokenClaims["cognito:groups"])
+    ? (tokenClaims["cognito:groups"] as string[])
     : [];
+  const activeUsername =
+    typeof tokenClaims.username === "string"
+      ? tokenClaims.username
+      : typeof tokenClaims["cognito:username"] === "string"
+        ? (tokenClaims["cognito:username"] as string)
+        : "";
   const navigateSection = useCallback((next: LiveSection, replace = false) => {
     setSection(next);
     if (typeof window === "undefined") return;
@@ -196,28 +212,142 @@ export default function LiveLedger() {
       new URLSearchParams(location.search).get("event") ||
         process.env.NEXT_PUBLIC_DEMO_EVENT!,
     );
-    login(sessionStorage.getItem("treasury-token") || "");
+    const savedToken = sessionStorage.getItem("treasury-token") || "";
+    const savedQuickUser = sessionStorage.getItem("treasury-quick-user") || "";
+    if (savedQuickUser) {
+      setQuickUser(savedQuickUser);
+      setUsernameInput(savedQuickUser);
+    }
+    if (savedToken) {
+      const exp = Number(parseJwtClaims(savedToken).exp || 0);
+      const hasRefresh = Boolean(sessionStorage.getItem("treasury-refresh"));
+      if (exp > 0 && exp * 1000 <= Date.now() + 60_000 && hasRefresh) {
+        void refreshDemoToken()
+          .then(() => {})
+          .catch(() => {
+            sessionStorage.removeItem("treasury-token");
+            sessionStorage.removeItem("treasury-refresh");
+            login("");
+          });
+      } else {
+        login(savedToken);
+      }
+    }
     syncSection();
     window.addEventListener("popstate", syncSection);
     return () => window.removeEventListener("popstate", syncSection);
   }, []);
+  async function refreshDemoToken(overrideRefreshToken?: string): Promise<string> {
+    if (!overrideRefreshToken && refreshInFlightRef.current) {
+      return refreshInFlightRef.current;
+    }
+    const rt =
+      overrideRefreshToken ||
+      sessionStorage.getItem("treasury-refresh") ||
+      "";
+    if (!rt) throw Error("No refresh token available.");
+    const task = (async () => {
+      const r = await fetch(
+        "https://cognito-idp.ap-southeast-2.amazonaws.com/",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/x-amz-json-1.1",
+            "X-Amz-Target": "AWSCognitoIdentityProviderService.InitiateAuth",
+          },
+          body: JSON.stringify({
+            AuthFlow: "REFRESH_TOKEN_AUTH",
+            ClientId: client,
+            AuthParameters: {
+              REFRESH_TOKEN: rt,
+            },
+          }),
+        },
+      );
+      const d = await r.json();
+      if (!r.ok || !d.AuthenticationResult?.AccessToken) {
+        throw Error(d.message || "Unable to refresh demo session.");
+      }
+      const nextToken = String(d.AuthenticationResult.AccessToken);
+      const effectiveRefresh = String(d.AuthenticationResult.RefreshToken || rt);
+      sessionStorage.setItem("treasury-token", nextToken);
+      sessionStorage.setItem("treasury-refresh", effectiveRefresh);
+      sessionStorage.removeItem("treasury-quick-refresh");
+      const claims = parseJwtClaims(nextToken);
+      const resumedUser =
+        (typeof claims.username === "string" && claims.username) ||
+        (typeof claims["cognito:username"] === "string" &&
+          (claims["cognito:username"] as string)) ||
+        sessionStorage.getItem("treasury-quick-user") ||
+        "";
+      if (resumedUser) {
+        sessionStorage.setItem("treasury-user", resumedUser);
+        sessionStorage.setItem("treasury-quick-user", resumedUser);
+        setQuickUser(resumedUser);
+        setUsernameInput(resumedUser);
+      }
+      login(nextToken);
+      return nextToken;
+    })();
+    if (!overrideRefreshToken) {
+      refreshInFlightRef.current = task.finally(() => {
+        refreshInFlightRef.current = null;
+      });
+    }
+    return task;
+  }
+  useEffect(() => {
+    if (!token) return;
+    const exp = Number(parseJwtClaims(token).exp || 0);
+    if (!exp || !sessionStorage.getItem("treasury-refresh")) return;
+    const delayMs = Math.max(
+      15_000,
+      Math.min(exp * 1000 - Date.now() - 180_000, 21_600_000),
+    );
+    const timer = window.setTimeout(() => {
+      void refreshDemoToken().catch(() => {});
+    }, delayMs);
+    return () => window.clearTimeout(timer);
+  }, [token]);
   async function request(path = "", body?: object, target = event) {
-    const r = await fetch(
-      base + "/events/" + encodeURIComponent(target) + path,
-      {
+    let activeToken = token || sessionStorage.getItem("treasury-token") || "";
+    const exp = Number(parseJwtClaims(activeToken).exp || 0);
+    if (
+      activeToken &&
+      exp > 0 &&
+      exp * 1000 <= Date.now() + 90_000 &&
+      sessionStorage.getItem("treasury-refresh")
+    ) {
+      try {
+        activeToken = await refreshDemoToken();
+      } catch {
+        // Proceed with current token and let the 401 handler reset cleanly if rejected.
+      }
+    }
+    const callFetch = (bearer: string) =>
+      fetch(base + "/events/" + encodeURIComponent(target) + path, {
         method: body ? "POST" : "GET",
         headers: {
-          Authorization: "Bearer " + token,
+          Authorization: "Bearer " + bearer,
           ...(body ? { "Content-Type": "application/json" } : {}),
         },
         body: body ? JSON.stringify(body) : undefined,
         cache: "no-store",
-      },
-    );
+      });
+    let r = await callFetch(activeToken);
+    if (r.status === 401 && sessionStorage.getItem("treasury-refresh")) {
+      try {
+        const refreshed = await refreshDemoToken();
+        r = await callFetch(refreshed);
+      } catch {
+        // Fall through to standard 401 cleanup below.
+      }
+    }
     const data = await r.json();
     if (!r.ok) {
       if (r.status === 401) {
         sessionStorage.removeItem("treasury-token");
+        sessionStorage.removeItem("treasury-refresh");
         login("");
         set(undefined);
         setDesk(undefined);
@@ -316,6 +446,12 @@ export default function LiveLedger() {
       return;
     }
     await run(async () => {
+      const quickRefresh =
+        sessionStorage.getItem("treasury-quick-refresh") || "";
+      if (!enteredPass && quickRefresh && quickUser === enteredUser) {
+        await refreshDemoToken(quickRefresh);
+        return;
+      }
       const r = await fetch(
         "https://cognito-idp.ap-southeast-2.amazonaws.com/",
         {
@@ -343,6 +479,16 @@ export default function LiveLedger() {
         );
       const t = d.AuthenticationResult.AccessToken;
       sessionStorage.setItem("treasury-token", t);
+      if (d.AuthenticationResult.RefreshToken) {
+        sessionStorage.setItem(
+          "treasury-refresh",
+          d.AuthenticationResult.RefreshToken,
+        );
+      }
+      sessionStorage.setItem("treasury-user", enteredUser);
+      sessionStorage.setItem("treasury-quick-user", enteredUser);
+      sessionStorage.removeItem("treasury-quick-refresh");
+      setQuickUser(enteredUser);
       login(t);
     });
   }
@@ -827,8 +973,12 @@ export default function LiveLedger() {
                 name="password"
                 autoComplete="current-password"
                 type={showPassword ? "text" : "password"}
-                placeholder="Enter CodeQuest#2026"
-                required
+                placeholder={
+                  quickUser && usernameInput.trim() === quickUser
+                    ? "Leave blank to quick-resume or enter CodeQuest#2026"
+                    : "Enter CodeQuest#2026"
+                }
+                required={!quickUser || usernameInput.trim() !== quickUser}
                 onChange={() => say("")}
                 aria-describedby={msg ? "signin-message" : undefined}
               />
@@ -845,7 +995,34 @@ export default function LiveLedger() {
                 {msg}
               </p>
             )}
-            <button className="enter" disabled={busy}>
+            {quickUser && (
+              <button
+                type="button"
+                className="enter"
+                disabled={busy}
+                onClick={() => {
+                  const quickRt =
+                    sessionStorage.getItem("treasury-quick-refresh") || "";
+                  if (!quickRt) {
+                    setUsernameInput(quickUser);
+                    say("Saved browser-tab quick session cleared; enter CodeQuest#2026 to sign in.");
+                    return;
+                  }
+                  void run(async () => {
+                    await refreshDemoToken(quickRt);
+                  });
+                }}
+              >
+                {busy
+                  ? "Signing in…"
+                  : `Sign in automatically as ${quickUser}`}
+                <ArrowRight size={18} />
+              </button>
+            )}
+            <button
+              className={quickUser ? "secondary-btn" : "enter"}
+              disabled={busy}
+            >
               {busy ? "Signing in…" : "Open live workspace"}
               <ArrowRight size={18} />
             </button>
@@ -962,7 +1139,22 @@ export default function LiveLedger() {
             <button
               disabled={busy}
               onClick={() => {
+                const rt = sessionStorage.getItem("treasury-refresh") || "";
+                const signedOutUser =
+                  activeUsername ||
+                  sessionStorage.getItem("treasury-user") ||
+                  usernameInput ||
+                  "treasurer";
+                if (rt) sessionStorage.setItem("treasury-quick-refresh", rt);
+                if (signedOutUser) {
+                  sessionStorage.setItem("treasury-quick-user", signedOutUser);
+                  setQuickUser(signedOutUser);
+                  setUsernameInput(signedOutUser);
+                }
                 sessionStorage.removeItem("treasury-token");
+                sessionStorage.removeItem("treasury-refresh");
+                sessionStorage.removeItem("treasury-user");
+                seenNotifSigRef.current = "";
                 login("");
                 set(undefined);
                 setDesk(undefined);

@@ -42,6 +42,14 @@ const client = resource("Client", "AWS::Cognito::UserPoolClient", {
   GenerateSecret: false,
   ExplicitAuthFlows: ["ALLOW_USER_PASSWORD_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"],
   PreventUserExistenceErrors: "ENABLED",
+  AccessTokenValidity: 1440,
+  IdTokenValidity: 1440,
+  RefreshTokenValidity: 30,
+  TokenValidityUnits: {
+    AccessToken: "minutes",
+    IdToken: "minutes",
+    RefreshToken: "days",
+  },
 });
 for (const GroupName of ["Member", "Approver", "Treasurer"])
   resource(GroupName, "AWS::Cognito::UserPoolGroup", {
@@ -218,9 +226,14 @@ communityResource("CommunityClient", "AWS::Cognito::UserPoolClient", {
   LogoutURLs: [sub("${Origin}/community/")],
   ExplicitAuthFlows: ["ALLOW_REFRESH_TOKEN_AUTH"],
   PreventUserExistenceErrors: "ENABLED",
-  AccessTokenValidity: 15,
-  IdTokenValidity: 15,
-  TokenValidityUnits: { AccessToken: "minutes", IdToken: "minutes" },
+  AccessTokenValidity: 1440,
+  IdTokenValidity: 1440,
+  RefreshTokenValidity: 30,
+  TokenValidityUnits: {
+    AccessToken: "minutes",
+    IdToken: "minutes",
+    RefreshToken: "days",
+  },
 });
 R.CommunityClient.DependsOn = ["CommunityProvider", "CommunityDomain"];
 communityResource("CommunityJwt", "AWS::ApiGatewayV2::Authorizer", {
