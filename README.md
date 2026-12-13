@@ -1,8 +1,14 @@
+<div align="center">
+  <a href="https://aws-glitch-treasury.vercel.app">
+    <img src="apps/web/public/apple-touch-icon.png" alt="Club Treasury Website Logo" width="84" height="84" />
+  </a>
+
 # AWS GLITCH · Club Treasury
 
 **A serverless financial ledger, receipt integrity auditor, and approval workflow platform for campus clubs.**
 
 [Live Website](https://aws-glitch-treasury.vercel.app) · [Community Workspace (`/community/`)](https://aws-glitch-treasury.vercel.app/community/) · [Community Guide](docs/community-workspace.md) · [Extended Architecture](docs/architecture.md) · [Approval Policy Evidence](docs/priority-evidence.json)
+</div>
 
 ---
 
