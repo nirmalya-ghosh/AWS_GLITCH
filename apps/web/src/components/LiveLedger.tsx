@@ -1,4 +1,13 @@
 "use client";
+import {
+  Landmark,
+  ShieldCheck,
+  ArrowRight,
+  Eye,
+  EyeOff,
+  ReceiptText,
+  CheckCheck,
+} from "lucide-react";
 import { useEffect, useState, FormEvent } from "react";
 const base = process.env.NEXT_PUBLIC_API_URL!;
 const client = process.env.NEXT_PUBLIC_COGNITO_CLIENT_ID!;
@@ -22,6 +31,7 @@ export default function LiveLedger() {
     [ledger, set] = useState<Ledger>(),
     [busy, setBusy] = useState(false),
     [msg, say] = useState("");
+  const [showPassword, show] = useState(false);
   const groups: string[] = token
     ? JSON.parse(
         atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")),
@@ -96,7 +106,11 @@ export default function LiveLedger() {
       );
       const d = await r.json();
       if (!d.AuthenticationResult)
-        throw Error(d.message || "Unable to sign in");
+        throw Error(
+          d.__type?.includes("NotAuthorized")
+            ? "The password does not match this demo account. Check the selected account and use its team-issued password."
+            : d.message || "Unable to sign in. Please try again.",
+        );
       const t = d.AuthenticationResult.AccessToken;
       sessionStorage.setItem("treasury-token", t);
       login(t);
@@ -120,35 +134,107 @@ export default function LiveLedger() {
   }
   return (
     <main className="live">
-      <header>
-        <b>CT / Club Treasury</b>
-        <span>AWS GLITCH · Sydney</span>
+      <header className="mast">
+        <div className="wordmark">
+          <i>
+            <Landmark size={23} />
+          </i>
+          Club Treasury
+        </div>
+        <span>
+          CodeQuest <em>/</em> AWS GLITCH
+        </span>
       </header>
-      <section>
-        <small>EVENT TREASURY</small>
-        <h1>Reimbursement ledger</h1>
-        <p>{event}</p>
-      </section>
-      {!event ? <p role="status">Opening event…</p> : !token ? (
-        <form method="post" onSubmit={signin}>
-          <h2>Sign in to review the event</h2>
-          <label>
-            Demo username
-            <input name="user" autoComplete="username" required />
-          </label>
-          <label>
-            Password
-            <input
-              name="password"
-              autoComplete="current-password"
-              type="password"
-              required
-            />
-          </label>
-          <button disabled={busy}>Sign in</button>
-        </form>
+      {!event ? (
+        <p role="status">Opening workspace…</p>
+      ) : !token ? (
+        <div className="accessLayout">
+          <section className="cover">
+            <small>CLUB FINANCE</small>
+            <h1>
+              Reimbursement <br />
+              workspace
+            </h1>
+            <p>
+              Submit event expenses, review receipts and see what remains in the
+              budget.
+            </p>
+            <div className="paperStack" aria-hidden="true">
+              <div className="slip">
+                <div className="slipHead">
+                  <ReceiptText size={24} />
+                  <strong>Expense review</strong>
+                </div>
+                <div className="rule" />
+                <div className="rule short" />
+                <div className="slipFoot">
+                  <CheckCheck size={19} /> Approval ledger
+                </div>
+              </div>
+            </div>
+          </section>
+          <form className="accessForm" method="post" onSubmit={signin}>
+            <ShieldCheck size={27} aria-hidden="true" />
+            <h2>Sign in to Club Treasury</h2>
+            <p>
+              Select a demo account and enter the password issued for that
+              account.
+            </p>
+            <label>
+              Demo account
+              <select
+                name="user"
+                defaultValue="reviewer-a"
+                onChange={() => say("")}
+              >
+                <option value="reviewer-a">Reviewer A · Approver</option>
+                <option value="reviewer-b">Reviewer B · Approver</option>
+                <option value="member">Club member · Submitter</option>
+              </select>
+            </label>
+            <label htmlFor="demo-password">Account password</label>
+            <div className="passwordBox">
+              <input
+                id="demo-password"
+                name="password"
+                autoComplete="current-password"
+                type={showPassword ? "text" : "password"}
+                required
+                onChange={() => say("")}
+                aria-describedby={msg ? "signin-message" : undefined}
+              />
+              <button
+                type="button"
+                aria-label={showPassword ? "Hide password" : "Show password"}
+                onClick={() => show(!showPassword)}
+              >
+                {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+              </button>
+            </div>
+            {msg && (
+              <p id="signin-message" role="alert">
+                {msg}
+              </p>
+            )}
+            <button className="enter" disabled={busy}>
+              {busy ? "Signing in…" : "Open workspace"}
+              <ArrowRight size={18} />
+            </button>
+            <details>
+              <summary>Where do I get my password?</summary>
+              <p>
+                Ask the team lead for the selected demo account’s password.
+                Personal email and AWS console passwords cannot be used here.
+              </p>
+            </details>
+          </form>
+        </div>
       ) : (
         <>
+          <section className="ledgerTitle">
+            <small>EVENT WORKSPACE</small>
+            <h1>Reimbursement ledger</h1>
+          </section>
           <div className="tools">
             <b>{groups.join(" / ")}</b>
             <button
@@ -242,7 +328,14 @@ export default function LiveLedger() {
                     <div>
                       <b>{c.title}</b>
                       <p>
-                        {c.status} · {money(c.amountPaise)}
+                        <span
+                          className={
+                            c.status === "Approved" ? "approved" : "pending"
+                          }
+                        >
+                          {c.status}
+                        </span>{" "}
+                        · {money(c.amountPaise)}
                       </p>
                     </div>
                     {c.receiptKey && (
@@ -296,7 +389,7 @@ export default function LiveLedger() {
           )}
         </>
       )}
-      <p role="status">{busy ? "Loading ledger…" : msg}</p>
+      {token && <p role="status">{busy ? "Loading ledger…" : msg}</p>}
     </main>
   );
 }
