@@ -214,76 +214,190 @@ function closeout(state) {
   }
   return rows.map((row) => row.map(cell).join(",")).join("\r\n");
 }
+function buildOtpMimeMessage({ sender, to, code }) {
+  const boundary = "club_treasury_" + randomUUID().replace(/-/g, "");
+  const cleanSender = String(sender || "").replace(/[\r\n]/g, "");
+  const cleanTo = String(to || "").replace(/[\r\n]/g, "");
+  const cleanCode = String(code || "").replace(/[\r\n]/g, "");
+  const textBody =
+    "Your Club Treasury verification code is " +
+    cleanCode +
+    ".\r\n\r\nThis one-time code expires in 10 minutes. If you did not request this login, you can ignore this email.";
+  const htmlBody =
+    '<div style="font-family:system-ui,-apple-system,sans-serif;max-width:480px;margin:0 auto;padding:24px;border:1px solid #d5e2da;border-radius:12px;color:#12241c;">' +
+    '<p style="margin:0 0 8px;font-size:12px;letter-spacing:0.08em;color:#476356;text-transform:uppercase;">Club Treasury</p>' +
+    '<h2 style="margin:0 0 12px;font-size:20px;">Email verification code</h2>' +
+    '<p style="margin:0 0 16px;font-size:14px;line-height:1.5;">Enter this one-time 6-digit code to verify your email address:</p>' +
+    '<p style="margin:0 0 18px;font-size:28px;font-weight:700;letter-spacing:6px;font-family:monospace;color:#0d3426;">' +
+    cleanCode +
+    "</p>" +
+    '<p style="margin:0;font-size:12px;color:#476356;">This code expires in 10 minutes.</p>' +
+    "</div>";
+  return [
+    "From: Club Treasury <" + cleanSender + ">",
+    "To: " + cleanTo,
+    "Reply-To: " + cleanSender,
+    "Subject: Your Club Treasury verification code: " + cleanCode,
+    "MIME-Version: 1.0",
+    'Content-Type: multipart/alternative; boundary="' + boundary + '"',
+    "",
+    "--" + boundary,
+    'Content-Type: text/plain; charset="UTF-8"',
+    "",
+    textBody,
+    "",
+    "--" + boundary,
+    'Content-Type: text/html; charset="UTF-8"',
+    "",
+    htmlBody,
+    "",
+    "--" + boundary + "--",
+  ].join("\r\n");
+}
+async function sendOtpViaGmailApi({
+  email,
+  code,
+  sender,
+  clientId,
+  clientSecret,
+  refreshToken,
+  fetchImpl = fetch,
+}) {
+  const tokenRes = await fetchImpl("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "refresh_token",
+      client_id: clientId,
+      client_secret: clientSecret,
+      refresh_token: refreshToken,
+    }),
+  });
+  const tokenData = await tokenRes.json().catch(() => ({}));
+  if (!tokenRes.ok || !tokenData.access_token) {
+    fail(
+      503,
+      "Gmail API OAuth token refresh failed (" +
+        (tokenData.error || tokenRes.status) +
+        "). Re-authorize Gmail sending.",
+    );
+  }
+  const raw = Buffer.from(
+    buildOtpMimeMessage({ sender, to: email, code }),
+    "utf8",
+  ).toString("base64url");
+  const sendRes = await fetchImpl(
+    "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+    {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer " + tokenData.access_token,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ raw }),
+    },
+  );
+  if (!sendRes.ok) {
+    const errBody = await sendRes.json().catch(() => ({}));
+    fail(
+      503,
+      "Gmail API could not send OTP (" +
+        (errBody?.error?.message || sendRes.status) +
+        ").",
+    );
+  }
+}
+async function sendOtpViaSes({ email, code, sender }) {
+  const {
+    SESClient,
+    SendEmailCommand,
+    VerifyEmailIdentityCommand,
+  } = require("@aws-sdk/client-ses");
+  const ses = new SESClient({});
+  try {
+    await ses.send(
+      new SendEmailCommand({
+        Source: sender,
+        ReplyToAddresses: [sender],
+        Destination: { ToAddresses: [email] },
+        Message: {
+          Subject: { Data: "Your Club Treasury verification code: " + code },
+          Body: {
+            Text: {
+              Data:
+                "Your Club Treasury verification code is " +
+                code +
+                ".\n\nThis one-time code expires in 10 minutes. If you did not request this login, you can ignore this email.",
+            },
+            Html: {
+              Data:
+                '<div style="font-family:system-ui,-apple-system,sans-serif;max-width:480px;margin:0 auto;padding:24px;border:1px solid #d5e2da;border-radius:12px;color:#12241c;">' +
+                '<p style="margin:0 0 8px;font-size:12px;letter-spacing:0.08em;color:#476356;text-transform:uppercase;">Club Treasury</p>' +
+                '<h2 style="margin:0 0 12px;font-size:20px;">Email verification code</h2>' +
+                '<p style="margin:0 0 16px;font-size:14px;line-height:1.5;">Enter this one-time 6-digit code to verify your email address:</p>' +
+                '<p style="margin:0 0 18px;font-size:28px;font-weight:700;letter-spacing:6px;font-family:monospace;color:#0d3426;">' +
+                code +
+                "</p>" +
+                '<p style="margin:0;font-size:12px;color:#476356;">This code expires in 10 minutes.</p>' +
+                "</div>",
+            },
+          },
+        },
+      }),
+    );
+  } catch (err) {
+    if (err && err.name === "MessageRejected") {
+      let verifySent = false;
+      try {
+        await ses.send(new VerifyEmailIdentityCommand({ EmailAddress: email }));
+        verifySent = true;
+      } catch {}
+      fail(
+        503,
+        verifySent
+          ? "Amazon SES sandbox is active: we sent an AWS SES verification link to " +
+              email +
+              ". Click that link in your inbox once, then click 'Send or resend code' after 60s."
+          : "Amazon SES sandbox blocked delivery because " +
+              email +
+              " is not verified in SES ap-southeast-2. Verify the recipient in SES or enable SES production access.",
+      );
+    }
+    throw err;
+  }
+}
+const hasGmailApi = Boolean(
+  process.env.COMMUNITY_GMAIL_REFRESH_TOKEN &&
+    process.env.COMMUNITY_GMAIL_CLIENT_ID &&
+    process.env.COMMUNITY_GMAIL_CLIENT_SECRET &&
+    (process.env.COMMUNITY_SES_FROM || process.env.COMMUNITY_FOUNDER_EMAIL),
+);
 const communityHandler = createCommunity({
   db,
   TableName,
   otpSecret: process.env.COMMUNITY_OTP_SECRET,
   founderEmail: process.env.COMMUNITY_FOUNDER_EMAIL,
   autoVerifyFounder: Boolean(process.env.COMMUNITY_FOUNDER_EMAIL),
-  sendCode: process.env.COMMUNITY_SES_FROM
-    ? async (email, code) => {
-        const {
-          SESClient,
-          SendEmailCommand,
-          VerifyEmailIdentityCommand,
-        } = require("@aws-sdk/client-ses");
-        const sender = process.env.COMMUNITY_SES_FROM;
-        const ses = new SESClient({});
-        try {
-          await ses.send(
-            new SendEmailCommand({
-              Source: sender,
-              ReplyToAddresses: [sender],
-              Destination: { ToAddresses: [email] },
-              Message: {
-                Subject: { Data: "Your Club Treasury verification code: " + code },
-                Body: {
-                  Text: {
-                    Data:
-                      "Your Club Treasury verification code is " +
-                      code +
-                      ".\n\nThis one-time code expires in 10 minutes. If you did not request this login, you can ignore this email.",
-                  },
-                  Html: {
-                    Data:
-                      "<div style=\"font-family:system-ui,-apple-system,sans-serif;max-width:480px;margin:0 auto;padding:24px;border:1px solid #d5e2da;border-radius:12px;color:#12241c;\">" +
-                      "<p style=\"margin:0 0 8px;font-size:12px;letter-spacing:0.08em;color:#476356;text-transform:uppercase;\">Club Treasury</p>" +
-                      "<h2 style=\"margin:0 0 12px;font-size:20px;\">Email verification code</h2>" +
-                      "<p style=\"margin:0 0 16px;font-size:14px;line-height:1.5;\">Enter this one-time 6-digit code to verify your email address:</p>" +
-                      "<p style=\"margin:0 0 18px;font-size:28px;font-weight:700;letter-spacing:6px;font-family:monospace;color:#0d3426;\">" +
-                      code +
-                      "</p>" +
-                      "<p style=\"margin:0;font-size:12px;color:#476356;\">This code expires in 10 minutes.</p>" +
-                      "</div>",
-                  },
-                },
-              },
-            }),
-          );
-        } catch (err) {
-          if (err && err.name === "MessageRejected") {
-            let verifySent = false;
-            try {
-              await ses.send(
-                new VerifyEmailIdentityCommand({ EmailAddress: email }),
-              );
-              verifySent = true;
-            } catch {}
-            fail(
-              503,
-              verifySent
-                ? "Amazon SES sandbox is active: we sent an AWS SES verification link to " +
-                    email +
-                    ". Click that link in your inbox once, then click 'Send or resend code' after 60s."
-                : "Amazon SES sandbox blocked delivery because " +
-                    email +
-                    " is not verified in SES ap-southeast-2. Verify the recipient in SES or enable SES production access.",
-            );
-          }
-          throw err;
-        }
-      }
-    : undefined,
+  sendCode: hasGmailApi
+    ? async (email, code) =>
+        sendOtpViaGmailApi({
+          email,
+          code,
+          sender:
+            process.env.COMMUNITY_SES_FROM ||
+            process.env.COMMUNITY_FOUNDER_EMAIL,
+          clientId: process.env.COMMUNITY_GMAIL_CLIENT_ID,
+          clientSecret: process.env.COMMUNITY_GMAIL_CLIENT_SECRET,
+          refreshToken: process.env.COMMUNITY_GMAIL_REFRESH_TOKEN,
+        })
+    : process.env.COMMUNITY_SES_FROM
+      ? async (email, code) =>
+          sendOtpViaSes({
+            email,
+            code,
+            sender: process.env.COMMUNITY_SES_FROM,
+          })
+      : undefined,
 });
 const communityRoute = (e) =>
   /^(?:ANY|GET|POST) \/community\/\{proxy\+\}$/.test(e.routeKey || "");

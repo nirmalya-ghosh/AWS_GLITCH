@@ -116,6 +116,23 @@ resource("Handler", "AWS::Lambda::Function", {
       COMMUNITY_OTP_SECRET: conditionalValue(ref("CommunityOtpSecret")),
       COMMUNITY_FOUNDER_EMAIL: conditionalValue(ref("CommunityFounderEmail")),
       COMMUNITY_SES_FROM: conditionalValue(ref("CommunitySender")),
+      COMMUNITY_GMAIL_CLIENT_ID: {
+        "Fn::If": ["GmailApiEnabled", ref("GoogleClientId"), ref("AWS::NoValue")],
+      },
+      COMMUNITY_GMAIL_CLIENT_SECRET: {
+        "Fn::If": [
+          "GmailApiEnabled",
+          ref("GoogleClientSecret"),
+          ref("AWS::NoValue"),
+        ],
+      },
+      COMMUNITY_GMAIL_REFRESH_TOKEN: {
+        "Fn::If": [
+          "GmailApiEnabled",
+          ref("GmailRefreshToken"),
+          ref("AWS::NoValue"),
+        ],
+      },
       TABLE_NAME: "club-treasury",
       BUCKET_NAME: "aws-glitch-receipts-7d3ff1b61cce",
     },
@@ -288,9 +305,16 @@ writeFileSync(
       CommunitySender: { Type: "String", Default: "" },
       CommunityFounderEmail: { Type: "String", Default: "" },
       CommunityOtpSecret: { Type: "String", Default: "", NoEcho: true },
+      GmailRefreshToken: { Type: "String", Default: "", NoEcho: true },
     },
     Conditions: {
       CommunityEnabled: { "Fn::Equals": [ref("EnableCommunity"), "true"] },
+      GmailApiEnabled: {
+        "Fn::And": [
+          { "Fn::Equals": [ref("EnableCommunity"), "true"] },
+          { "Fn::Not": [{ "Fn::Equals": [ref("GmailRefreshToken"), ""] }] },
+        ],
+      },
     },
     Resources: R,
     Outputs: outputs,

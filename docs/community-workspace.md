@@ -1,6 +1,6 @@
 # Club Treasury Community Workspace
 
-The community workspace uses Google for identity, Amazon Cognito for federation, API Gateway for signed token validation, Lambda for onboarding and permissions, Amazon SES for the first-time code, DynamoDB for records and atomic approvals, S3 for private receipts, and Vercel for the Next.js frontend.
+The community workspace uses Google for identity, Amazon Cognito for federation, API Gateway for signed token validation, Lambda for onboarding and permissions, Gmail API (`gmail.send`) with Amazon SES fallback for first-time email OTP delivery, DynamoDB for records and atomic approvals, S3 for private receipts, and Vercel for the Next.js frontend.
 
 ## Permissions
 
@@ -15,7 +15,7 @@ The community workspace uses Google for identity, Amazon Cognito for federation,
 
 Group membership is separate from the global role. A transfer creates a pending destination request. Approving it removes the source membership and grants the destination membership in one transaction. Joining an additional group preserves existing access. An archived group is available to its management as read-only history. Users retain the role associated with their Cognito subject; a changed verified email triggers another code without creating a second account or role.
 
-The initial Main Treasurer (`CommunityFounderEmail`) is provisioned automatically on `status` once Google confirms the verified deployment founder email (`email_verified=true`), avoiding a self-sent SES OTP. All other accounts verify their email via a 6-digit SES OTP sent from `CommunitySender`. Normal role changes apply to other accounts only, leaving at least one Main Treasurer. Community roles grant no AWS administrative access.
+The initial Main Treasurer (`CommunityFounderEmail`) is provisioned automatically on `status` once Google confirms the verified deployment founder email (`email_verified=true`), requiring no verification code for founder login. All other accounts verify their email via a 6-digit OTP sent from `CommunitySender`. Normal role changes apply to other accounts only, leaving at least one Main Treasurer. Community roles grant no AWS administrative access.
 
 ## Data and approval
 
@@ -25,15 +25,16 @@ Group event keys use the reserved `EVENT#cw-<group ID>-<event ID>` prefix. Each 
 
 The pilot is a single club. Club metadata and group event lookups use paginated strongly consistent reads. Group dashboard totals and oldest pending items come from the same event ledger.
 
-## Enable Google and SES
+## Enable Google, Gmail API OTP, and SES fallback
 
-1. Choose the initial Main Treasurer's Google email and a sender email or domain you control. Verify the SES sender in Sydney. While the account is in the SES sandbox, also verify every recipient used in a pilot, or obtain SES production access before inviting arbitrary users.
-2. Create a Google OAuth **Web application** client. Set its JavaScript origin to `https://<domain-prefix>.auth.ap-southeast-2.amazoncognito.com` and its redirect URI to that origin plus `/oauth2/idpresponse`. The template defaults the prefix to `glitch-treasury-community`; choose another unique prefix if required. The Cognito app redirects back to `https://aws-glitch-treasury.vercel.app/community/`. Google OAuth scopes are OpenID, email and profile.
-3. Generate an external CloudFormation template with `node scripts/live-stack.mjs <temporary-path>`. Update `club-treasury-live` in Sydney with `CAPABILITY_IAM`, `EnableCommunity=true`, `Origin=https://aws-glitch-treasury.vercel.app`, `GoogleClientId`, `GoogleClientSecret`, `CommunityDomainPrefix`, `CommunitySender`, `CommunityFounderEmail` and a random `CommunityOtpSecret` of at least 32 characters. Keep secret inputs in secure deployment settings, outside the repo and build logs. Google and OTP secrets belong on AWS only.
-4. Set Vercel's public build variables `NEXT_PUBLIC_COMMUNITY_CLIENT_ID` and `NEXT_PUBLIC_COMMUNITY_COGNITO_DOMAIN` from the stack outputs `CommunityClient` and `CommunityDomain`. Deploy the frontend with live-ledger mode enabled.
-5. Test with fictional pilot identities. The founder signs in through Google and verifies the delivered OTP. A second account requests Sub-Treasurer; the founder approves it. The Sub-Treasurer creates a group, reviews a member's join request and opens an event. The member submits a claim, then the manager approves it. Sign out and return to check that role and membership persist. Test a second group and an explicit transfer before inviting participants.
+1. Choose the initial Main Treasurer's Google email (`CommunityFounderEmail`) and a sender address (`CommunitySender`, either that Gmail account or a custom domain/Send-As alias verified in Gmail). Enable **Gmail API** in the Google Cloud project for your OAuth client, and add `http://127.0.0.1:8765/callback` to Authorized redirect URIs (alongside `https://<domain-prefix>.auth.ap-southeast-2.amazoncognito.com/oauth2/idpresponse` for Cognito).
+2. When `GmailRefreshToken` (`COMMUNITY_GMAIL_REFRESH_TOKEN`) is configured on the stack, Lambda exchanges the OAuth2 refresh token for an access token and sends 6-digit OTPs via `https://gmail.googleapis.com/gmail/v1/users/me/messages/send` from `CommunitySender` to **any** recipient address—avoiding Amazon SES sandbox recipient limits. If `GmailRefreshToken` is empty, Lambda falls back to Amazon SES (`COMMUNITY_SES_FROM`), which requires recipient verification while in the SES sandbox or SES production access.
+3. To authorize Gmail API sending without committing or printing secrets, run the local DPAPI helper `Authorize-GmailOtp.ps1` (stored outside Git in `%LOCALAPPDATA%\ClubTreasuryDemo\`) after enabling Gmail API and adding the loopback redirect URI. It captures `https://www.googleapis.com/auth/gmail.send` offline consent for `CommunitySender` and updates `club-treasury-live` with `CAPABILITY_IAM` and `NoEcho` parameter `GmailRefreshToken`.
+4. To deploy code changes without changing secrets, generate an external CloudFormation template with `node scripts/live-stack.mjs <temporary-path>` and update `club-treasury-live` in `ap-southeast-2` with `CAPABILITY_IAM` and `UsePreviousValue=true` for existing secret parameters (`GoogleClientSecret`, `CommunityOtpSecret`, `GmailRefreshToken`). Keep all OAuth and OTP secrets on AWS only.
+5. Set Vercel's public build variables `NEXT_PUBLIC_COMMUNITY_CLIENT_ID` and `NEXT_PUBLIC_COMMUNITY_COGNITO_DOMAIN` from the stack outputs `CommunityClient` and `CommunityDomain`. Deploy the frontend with live-ledger mode enabled.
+6. Test with fictional pilot identities. The founder signs in through Google and lands directly in the Main Treasurer dashboard (`autoVerifyFounder`). A second account signs in, enters its 6-digit OTP delivered from `CommunitySender`, and requests Sub-Treasurer; the founder approves it.
 
-For repeatable backend checks, `node scripts/verify-community.cjs` uses AWS credentials and a disposable DynamoDB table. Its fictional identity source and captured mail are test fixtures. They exercise onboarding and real DynamoDB transactions without a live Google account or SES sender. For dependency and frontend checks, run `npm ci`, `npm test`, and build the frontend with the live settings from `vercel.json`.
+For repeatable backend checks, `node scripts/verify-gmail-otp.cjs` verifies MIME construction, header-injection protection, and Gmail API OAuth/send error handling with a mock `fetchImpl`, and `node scripts/verify-community.cjs` uses AWS credentials and a disposable DynamoDB table. For dependency and frontend checks, run `npm ci`, `npm test`, and build the frontend with the live settings from `vercel.json`.
 
 [Google sign-in with Cognito](https://docs.aws.amazon.com/cognito/latest/developerguide/cognito-user-pools-social-idp-google.html) · [SES production access](https://docs.aws.amazon.com/ses/latest/dg/request-production-access.html)
 
