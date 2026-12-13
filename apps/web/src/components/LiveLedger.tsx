@@ -9,10 +9,15 @@ import {
   CheckCheck,
   Copy,
   Check,
+  Bell,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, FormEvent } from "react";
 import { HowItWorksModal } from "@/components/HowItWorksModal";
 import { GitHubRepoLink } from "@/components/GitHubRepoLink";
+import {
+  ActionNotificationsPopup,
+  type ActionNotificationItem,
+} from "@/components/ActionNotificationsPopup";
 import {
   ReceiptFileField,
   encodeValidatedReceipt,
@@ -131,6 +136,8 @@ export default function LiveLedger() {
   const [deskReceipt, setDeskReceipt] = useState<Receipt>();
   const [deskPreviewUrl, setDeskPreviewUrl] = useState("");
   const [howOpen, setHowOpen] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const seenNotifSigRef = useRef("");
   const [submitFile, setSubmitFile] = useState<File | null>(null);
   const [replyFiles, setReplyFiles] = useState<Record<string, File | null>>({});
   const [targetClaimId, setTargetClaimId] = useState("");
@@ -163,8 +170,8 @@ export default function LiveLedger() {
   }, []);
   useEffect(() => {
     const el = shellRef.current as (HTMLElement & { inert: boolean }) | null;
-    if (el) el.inert = howOpen;
-  }, [howOpen]);
+    if (el) el.inert = howOpen || notifOpen;
+  }, [howOpen, notifOpen]);
   useEffect(() => {
     const syncSection = () => {
       const params = new URLSearchParams(location.search);
@@ -390,6 +397,172 @@ export default function LiveLedger() {
     autoDeskRef.current = key;
     void run(() => loadLiveDesk(event, preferredClaim));
   }, [token, ledger, section, targetClaimId, event, desk?.claim.id]);
+  const eventNotifications: ActionNotificationItem[] = (() => {
+    if (!ledger) return [];
+    const items: ActionNotificationItem[] = [];
+    const pendingTotalPaise = ledger.claims
+      .filter((c) => c.status === "Pending" || c.status === "Clarification requested")
+      .reduce((sum, c) => sum + c.amountPaise, 0);
+    if (
+      ledger.role !== "Member" &&
+      (pendingTotalPaise > ledger.budget.remainingPaise ||
+        (ledger.budget.budgetPaise > 0 &&
+          ledger.budget.remainingPaise / ledger.budget.budgetPaise <= 0.25))
+    ) {
+      items.push({
+        id: "budget-alert-" + event + "-" + ledger.budget.version,
+        severity:
+          pendingTotalPaise > ledger.budget.remainingPaise ? "urgent" : "action",
+        badge:
+          pendingTotalPaise > ledger.budget.remainingPaise
+            ? "Budget limit warning"
+            : "Low budget warning",
+        title: `${ledger.budget.name}: ${money(pendingTotalPaise)} pending vs ${money(ledger.budget.remainingPaise)} remaining`,
+        detail:
+          pendingTotalPaise > ledger.budget.remainingPaise
+            ? `Pending claims exceed available remaining funds by ${money(pendingTotalPaise - ledger.budget.remainingPaise)}. Only claims within ${money(ledger.budget.remainingPaise)} can be approved.`
+            : "Less than 25% of event allocation remains available.",
+        actions: [
+          {
+            label:
+              ledger.role === "Treasurer"
+                ? "Open Treasurer controls"
+                : "Open Funding order",
+            onClick: () => {
+              setNotifOpen(false);
+              navigateSection(
+                ledger.role === "Treasurer" ? "controls" : "priorities",
+              );
+            },
+          },
+        ],
+      });
+    }
+    if (ledger.role !== "Member") {
+      const rankOrder = ledger.ranking.length
+        ? ledger.ranking.map((r) => ({
+            claim: ledger.claims.find((c) => c.id === r.id),
+            rank: r,
+          }))
+        : pending.map((c) => ({ claim: c, rank: undefined }));
+      for (const { claim, rank } of rankOrder) {
+        if (!claim || claim.status !== "Pending") continue;
+        items.push({
+          id: "pending-" + claim.id + "-" + ledger.budget.version,
+          severity:
+            claim.amountPaise > ledger.budget.remainingPaise
+              ? "urgent"
+              : "action",
+          badge: rank
+            ? rank.fund
+              ? "Priority fundable claim"
+              : "Deferred / over remaining"
+            : "Pending claim",
+          title: `${claim.title} (${money(claim.amountPaise)})`,
+          detail:
+            (rank ? `${rank.reason} · Score ${rank.score} · ` : "") +
+            `${money(ledger.budget.remainingPaise)} available.`,
+          actions: [
+            {
+              label: "Open Review Desk",
+              onClick: () => {
+                setNotifOpen(false);
+                void run(async () => {
+                  await loadLiveDesk(event, claim.id);
+                  navigateSection("review");
+                });
+              },
+            },
+            {
+              label: "Open Claims page",
+              variant: "secondary",
+              onClick: () => {
+                setNotifOpen(false);
+                navigateSection("claims");
+              },
+            },
+          ],
+        });
+      }
+      for (const clar of clarificationNeeded) {
+        items.push({
+          id: "awaiting-clarify-" + clar.id,
+          severity: "info",
+          badge: "Awaiting member reply",
+          title: `${clar.title} (${money(clar.amountPaise)})`,
+          detail: clar.reason
+            ? `Waiting on member clarification: "${clar.reason}"`
+            : "Waiting on member clarification.",
+          actions: [
+            {
+              label: "Open Review Desk",
+              variant: "secondary",
+              onClick: () => {
+                setNotifOpen(false);
+                void run(async () => {
+                  await loadLiveDesk(event, clar.id);
+                  navigateSection("review");
+                });
+              },
+            },
+          ],
+        });
+      }
+    } else {
+      for (const clar of clarificationNeeded) {
+        items.push({
+          id: "member-clarify-" + clar.id + "-" + (clar.reason || ""),
+          severity: "urgent",
+          badge: "Clarification requested",
+          title: `Action needed: ${clar.title} (${money(clar.amountPaise)})`,
+          detail: clar.reason
+            ? `Reviewer note: "${clar.reason}". Open Claims to reply or attach a corrected receipt.`
+            : "Open Claims to reply or attach a corrected receipt.",
+          actions: [
+            {
+              label: "Reply to clarification",
+              onClick: () => {
+                setNotifOpen(false);
+                navigateSection("claims");
+              },
+            },
+          ],
+        });
+      }
+      for (const decided of ledger.claims.filter(
+        (c) => c.status === "Approved" || c.status === "Rejected",
+      )) {
+        items.push({
+          id: "member-decided-" + decided.id + "-" + decided.status,
+          severity: decided.status === "Approved" ? "success" : "urgent",
+          badge: `Claim ${decided.status}`,
+          title: `${decided.title} · ${money(decided.amountPaise)}`,
+          detail: decided.reason
+            ? `Reviewer note: "${decided.reason}"`
+            : `Claim marked ${decided.status}.`,
+          actions: [
+            {
+              label: "View in Claims",
+              variant: "secondary",
+              onClick: () => {
+                setNotifOpen(false);
+                navigateSection("claims");
+              },
+            },
+          ],
+        });
+      }
+    }
+    return items;
+  })();
+  const eventNotifSig = eventNotifications.map((i) => i.id).join("|");
+  useEffect(() => {
+    if (!token || !ledger || !eventNotifSig) return;
+    if (section === "review") return;
+    if (seenNotifSigRef.current === eventNotifSig) return;
+    seenNotifSigRef.current = eventNotifSig;
+    setNotifOpen(true);
+  }, [token, ledger, eventNotifSig, section]);
   async function mutate(
     path: string,
     fields: object,
@@ -445,7 +618,7 @@ export default function LiveLedger() {
   }
   return (
     <>
-    <main className="live" ref={shellRef} aria-hidden={howOpen}>
+    <main className="live" ref={shellRef} aria-hidden={howOpen || notifOpen}>
       <div className="treasury-atmosphere" aria-hidden="true"><span /><span /></div>
       <header className="mast">
         <div className="wordmark">
@@ -743,6 +916,19 @@ export default function LiveLedger() {
                 ))}
               </select>
             </label>
+            <button
+              type="button"
+              className={
+                "notif-trigger " +
+                (eventNotifications.length > 0 ? "has-updates" : "")
+              }
+              disabled={busy || !ledger}
+              onClick={() => setNotifOpen(true)}
+            >
+              <Bell size={16} aria-hidden="true" />
+              Notifications &amp; actions
+              <span className="notif-count">{eventNotifications.length}</span>
+            </button>
             <button
               type="button"
               disabled={busy || !event}
@@ -1862,6 +2048,18 @@ export default function LiveLedger() {
       )}
     </main>
     <HowItWorksModal open={howOpen} onClose={() => setHowOpen(false)} />
+    <ActionNotificationsPopup
+      open={notifOpen}
+      onClose={() => setNotifOpen(false)}
+      title={
+        ledger
+          ? `${ledger.budget.name} · Notifications & Actions`
+          : "Event Notifications"
+      }
+      subtitle="Pending claim reviews, funding warnings, clarification requests, and decision updates appear here with direct action buttons."
+      items={eventNotifications}
+      busy={busy}
+    />
     </>
   );
 }

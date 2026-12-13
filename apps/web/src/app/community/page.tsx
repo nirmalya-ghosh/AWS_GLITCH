@@ -8,9 +8,13 @@ import {
   type FormEvent,
   type ReactNode,
 } from "react";
-import { Landmark, ShieldCheck, Users, Wallet } from "lucide-react";
+import { Bell, Landmark, ShieldCheck, Users, Wallet } from "lucide-react";
 import { HowItWorksModal } from "@/components/HowItWorksModal";
 import { GitHubRepoLink } from "@/components/GitHubRepoLink";
+import {
+  ActionNotificationsPopup,
+  type ActionNotificationItem,
+} from "@/components/ActionNotificationsPopup";
 import {
   ReceiptFileField,
   encodeValidatedReceipt,
@@ -282,6 +286,8 @@ export default function Community() {
     [message, setMessage] = useState(""),
     [error, setError] = useState("");
   const [howOpen, setHowOpen] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const seenNotifSigRef = useRef("");
   const [otpDelivery, setOtpDelivery] = useState<
     "idle" | "sending" | "sent" | "error"
   >("idle");
@@ -330,8 +336,8 @@ export default function Community() {
   );
   useEffect(() => {
     const el = shellRef.current as (HTMLElement & { inert: boolean }) | null;
-    if (el) el.inert = howOpen;
-  }, [howOpen]);
+    if (el) el.inert = howOpen || notifOpen;
+  }, [howOpen, notifOpen]);
   useEffect(() => {
     const syncSection = () => {
       const q = new URLSearchParams(location.search);
@@ -777,6 +783,259 @@ export default function Community() {
     (!subOldestJoin ||
       (subOldestClaim!.claim.createdAt || "~") <=
         (subOldestJoin.timestamp || "~"));
+  const communityNotifications: ActionNotificationItem[] = (() => {
+    if (!profile?.role) return [];
+    const items: ActionNotificationItem[] = [];
+    if (mostAtRiskGroup) {
+      const riskClaim = unresolved.find(
+        (u) => u.group.id === mostAtRiskGroup.group.id,
+      );
+      items.push({
+        id: "risk-" + mostAtRiskGroup.group.id,
+        severity: "urgent",
+        badge: "Budget overspend risk",
+        title: `${mostAtRiskGroup.group.name}: pending claims exceed available funds`,
+        detail: `${money(mostAtRiskGroup.pending)} pending against ${money(mostAtRiskGroup.available)} available (${money(mostAtRiskGroup.shortfall)} potential shortfall).`,
+        actions: [
+          ...(riskClaim
+            ? [
+                {
+                  label: "Open Review Desk",
+                  onClick: () => {
+                    setNotifOpen(false);
+                    openDesk(
+                      riskClaim.group.id,
+                      riskClaim.event.id,
+                      riskClaim.claim.id,
+                    );
+                  },
+                },
+              ]
+            : []),
+          {
+            label: `Open ${mostAtRiskGroup.group.name}`,
+            variant: riskClaim ? ("secondary" as const) : ("primary" as const),
+            onClick: () => {
+              setNotifOpen(false);
+              pick(mostAtRiskGroup.group.id);
+              navigateSection("group", false, mostAtRiskGroup.group.id, "");
+            },
+          },
+        ],
+      });
+    }
+    for (const account of pendingRoles) {
+      items.push({
+        id: "role-" + account.sub,
+        severity: "action",
+        badge: "Sub-Treasurer request",
+        title: `${account.displayName ? `${account.displayName} (${account.email})` : account.email} applied for Sub-Treasurer`,
+        detail:
+          (account.department ? account.department + " · " : "") +
+          (account.roleReason || "Requested Sub-Treasurer privileges."),
+        notePlaceholder: "Approval or decline note for applicant",
+        actions: [
+          {
+            label: "Approve as Sub-Treasurer",
+            onClick: (noteVal) =>
+              mutate("assign-role", {
+                sub: account.sub,
+                role: "Sub-Treasurer",
+                reason: noteVal?.trim() || "Approved via Notifications center",
+              }),
+          },
+          {
+            label: "Decline",
+            variant: "danger",
+            onClick: (noteVal) =>
+              mutate("assign-role", {
+                sub: account.sub,
+                role: "Member",
+                reason: noteVal?.trim() || "Kept as Member",
+              }),
+          },
+          {
+            label: "Open Oversight",
+            variant: "secondary",
+            onClick: () => {
+              setNotifOpen(false);
+              navigateSection("oversight");
+            },
+          },
+        ],
+      });
+    }
+    for (const req of pendingMemberships) {
+      const targetGroup = profile.groups?.find((g) => g.id === req.group);
+      if (!targetGroup?.manager && !main) continue;
+      const groupName = targetGroup?.name || "Group";
+      items.push({
+        id: "join-" + req.SK,
+        severity: "action",
+        badge: req.source ? "Transfer request" : "Group join request",
+        title: `${req.email} requested ${req.source ? "transfer to" : "to join"} ${groupName}`,
+        detail: `${ageLabel(req.timestamp)}. Approve to grant member access or decline with a note.`,
+        timestamp: req.timestamp,
+        notePlaceholder: "Optional note sent to member",
+        actions: [
+          {
+            label: "Approve join",
+            onClick: (noteVal) =>
+              mutate("decide", {
+                group: req.group,
+                sub: req.sub,
+                status: "Approved",
+                reason: noteVal?.trim() || `Approved for ${groupName}`,
+              }),
+          },
+          {
+            label: "Reject",
+            variant: "danger",
+            onClick: (noteVal) =>
+              mutate("decide", {
+                group: req.group,
+                sub: req.sub,
+                status: "Rejected",
+                reason: noteVal?.trim() || `Declined for ${groupName}`,
+              }),
+          },
+          {
+            label: "Open group",
+            variant: "secondary",
+            onClick: () => {
+              setNotifOpen(false);
+              pick(req.group);
+              navigateSection("group", false, req.group, "");
+            },
+          },
+        ],
+      });
+    }
+    for (const item of unresolved) {
+      if (!item.group.manager && !main) continue;
+      items.push({
+        id: "claim-" + item.claim.id,
+        severity: "action",
+        badge:
+          item.claim.status === "Clarification requested"
+            ? "Awaiting clarification"
+            : "Pending claim review",
+        title: `${item.claim.title} · ${item.group.name}`,
+        detail: `Event: ${item.event.name} · ${item.claim.status} · ${ageLabel(item.claim.createdAt)}`,
+        timestamp: item.claim.createdAt,
+        actions: [
+          {
+            label: "Open Review Desk",
+            onClick: () => {
+              setNotifOpen(false);
+              openDesk(item.group.id, item.event.id, item.claim.id);
+            },
+          },
+          {
+            label: "Open event ledger",
+            variant: "secondary",
+            onClick: () => {
+              setNotifOpen(false);
+              pick(item.group.id);
+              setEvent(item.event.id);
+              navigateSection("ledger", false, item.group.id, item.event.id);
+            },
+          },
+        ],
+      });
+    }
+    for (const mc of memberClarifications) {
+      items.push({
+        id: "clarify-" + mc.claim.id,
+        severity: "urgent",
+        badge: "Clarification requested",
+        title: `Action needed: ${mc.claim.title}`,
+        detail: `${mc.group.name} · ${mc.event.name}${mc.claim.reason ? ` — Reviewer note: "${mc.claim.reason}"` : ""}`,
+        timestamp: mc.claim.createdAt,
+        actions: [
+          {
+            label: "Reply to clarification",
+            onClick: () => {
+              setNotifOpen(false);
+              pick(mc.group.id);
+              setEvent(mc.event.id);
+              navigateSection("ledger", false, mc.group.id, mc.event.id);
+            },
+          },
+        ],
+      });
+    }
+    for (const n of profile.notices || []) {
+      const noticeId = n.id || n.SK.split("#")[2];
+      const canOpenGroup =
+        Boolean(n.groupId) &&
+        Boolean(profile.groups?.some((g) => g.id === n.groupId && g.allowed));
+      items.push({
+        id: "notice-" + n.SK,
+        severity:
+          n.type === "GROUP_DELETED" || n.type === "JOIN_REJECTED"
+            ? "urgent"
+            : n.type === "JOIN_APPROVED" || n.type === "ROLE_UPDATED"
+              ? "success"
+              : "info",
+        badge: n.type.replaceAll("_", " "),
+        title: n.title,
+        detail: n.detail,
+        timestamp: n.timestamp,
+        actions: [
+          ...(canOpenGroup
+            ? [
+                {
+                  label: "Open group",
+                  onClick: () => {
+                    setNotifOpen(false);
+                    pick(n.groupId!);
+                    navigateSection("group", false, n.groupId!, "");
+                  },
+                },
+              ]
+            : []),
+          ...(n.type === "ROLE_UPDATED"
+            ? [
+                {
+                  label: "Open My profile",
+                  onClick: () => {
+                    setNotifOpen(false);
+                    navigateSection("profile");
+                  },
+                },
+              ]
+            : []),
+          ...(n.type === "GROUP_DELETED" ||
+          n.type === "GROUP_ARCHIVED" ||
+          n.type === "JOIN_REJECTED"
+            ? [
+                {
+                  label: "Browse groups",
+                  onClick: () => {
+                    setNotifOpen(false);
+                    navigateSection("groups", false, "", "");
+                  },
+                },
+              ]
+            : []),
+          {
+            label: "Acknowledge & dismiss",
+            variant: "secondary",
+            onClick: () => mutate("dismiss-notice", { id: noticeId }),
+          },
+        ],
+      });
+    }
+    return items;
+  })();
+  const communityNotifSig = communityNotifications.map((i) => i.id).join("|");
+  useEffect(() => {
+    if (!profile?.role || !communityNotifSig) return;
+    if (seenNotifSigRef.current === communityNotifSig) return;
+    seenNotifSigRef.current = communityNotifSig;
+    setNotifOpen(true);
+  }, [profile?.role, communityNotifSig]);
   useEffect(() => {
     if (!profile?.role) return;
     const explicit = new URLSearchParams(location.search).get("section");
@@ -821,7 +1080,7 @@ export default function Community() {
   ]);
   return (
     <>
-    <main className="live workspace" ref={shellRef} aria-hidden={howOpen}>
+      <main className="live workspace" ref={shellRef} aria-hidden={howOpen || notifOpen}>
       <div className="treasury-atmosphere" aria-hidden="true"><span /><span /></div>
       <header className="mast">
         <div className="wordmark">
@@ -851,6 +1110,23 @@ export default function Community() {
         </p>
         {token && (
           <div className="tools">
+            {profile?.role && (
+              <button
+                type="button"
+                className={
+                  "notif-trigger " +
+                  (communityNotifications.length > 0 ? "has-updates" : "")
+                }
+                disabled={busy}
+                onClick={() => setNotifOpen(true)}
+              >
+                <Bell size={16} aria-hidden="true" />
+                Notifications &amp; actions
+                <span className="notif-count">
+                  {communityNotifications.length}
+                </span>
+              </button>
+            )}
             <button onClick={logout}>Sign out</button>
             <button disabled={busy} onClick={() => run(() => update(token))}>
               Refresh workspace
@@ -3099,6 +3375,32 @@ export default function Community() {
       </div>
     </main>
     <HowItWorksModal open={howOpen} onClose={() => setHowOpen(false)} />
+    <ActionNotificationsPopup
+      open={notifOpen}
+      onClose={() => setNotifOpen(false)}
+      title={
+        profile?.role
+          ? `${profile.role} · Notifications & Actions`
+          : "Community Notifications"
+      }
+      subtitle="All pending join requests, role applications, unresolved claims, clarification requests, and account updates appear here with direct action buttons."
+      items={communityNotifications}
+      busy={busy}
+      onDismissAll={
+        (profile?.notices?.length ?? 0) > 0
+          ? () =>
+              void run(async () => {
+                for (const n of profile?.notices || []) {
+                  await request(token, "dismiss-notice", {
+                    id: n.id || n.SK.split("#")[2],
+                  });
+                }
+                await update(token);
+                setMessage("Notices acknowledged.");
+              })
+          : undefined
+      }
+    />
     </>
   );
 }
