@@ -51,8 +51,63 @@ type Ledger = {
     claimId?: string;
     timestamp: string;
     approver: string;
+    acknowledgedDuplicate?: boolean;
+    matchedClaimIds?: string[];
   }[];
 };
+type ReviewDesk = {
+  claim: Claim;
+  version: number;
+  allocatedPaise: number;
+  approvedPaise: number;
+  pendingPaise: number;
+  availablePaise: number;
+  otherPendingPaise: number;
+  projectedPaise: number | null;
+  eligible: boolean;
+  receiptCheckStatus?: "NO_RECEIPT" | "CHECKED" | "UNCHECKED_LEGACY";
+  uncheckedReceiptsCount?: number;
+  matches: {
+    claimId: string;
+    eventId: string;
+    title: string;
+    submittedAt: string;
+  }[];
+  audit: {
+    SK: string;
+    action: string;
+    reason?: string;
+    claimId?: string;
+    timestamp: string;
+    approver: string;
+    acknowledgedDuplicate?: boolean;
+    matchedClaimIds?: string[];
+  }[];
+};
+type Receipt = { data: string; type?: string; name?: string };
+function downloadBlob(data: Blob, name: string) {
+  const url = URL.createObjectURL(data);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+function receiptBlob(receipt: Receipt) {
+  return new Blob(
+    [Uint8Array.from(atob(receipt.data), (c) => c.charCodeAt(0))],
+    { type: receipt.type || "application/octet-stream" },
+  );
+}
+async function encodeReceiptFile(file: File | null) {
+  if (!file?.size) return {};
+  if (file.size > 1048576) throw Error("Maximum receipt size is 1 MB");
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  return {
+    receipt: btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join("")),
+    receiptName: file.name,
+  };
+}
 export default function LiveLedger() {
   const [event, setEvent] = useState(""),
     [token, login] = useState(""),
@@ -60,13 +115,16 @@ export default function LiveLedger() {
     [busy, setBusy] = useState(false),
     [msg, say] = useState("");
   const [showPassword, show] = useState(false);
-  const [account, chooseAccount] = useState("judge");
+  const [usernameInput, setUsernameInput] = useState("treasurer");
   const [preview, openPreview] = useState(false),
     [winner, approvePreview] = useState("");
   const [directory, setDirectory] = useState<{ id: string; name: string }[]>(
     [],
   );
   const [portfolio, setPortfolio] = useState<Priority[]>([]);
+  const [desk, setDesk] = useState<ReviewDesk>();
+  const [deskReceipt, setDeskReceipt] = useState<Receipt>();
+  const [deskPreviewUrl, setDeskPreviewUrl] = useState("");
   const groups: string[] = token
     ? JSON.parse(
         atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")),
@@ -98,10 +156,45 @@ export default function LiveLedger() {
         sessionStorage.removeItem("treasury-token");
         login("");
         set(undefined);
+        setDesk(undefined);
+        setDeskReceipt(undefined);
       }
-      throw Error(data.error || data.message || "Request failed");
+      throw Object.assign(Error(data.error || data.message || "Request failed"), {
+        status: r.status,
+      });
     }
     return data;
+  }
+  useEffect(() => {
+    setDeskPreviewUrl("");
+    if (
+      !deskReceipt ||
+      !["image/png", "image/jpeg", "application/pdf"].includes(
+        deskReceipt.type || "",
+      )
+    )
+      return;
+    const url = URL.createObjectURL(receiptBlob(deskReceipt));
+    setDeskPreviewUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [deskReceipt]);
+  async function loadLiveDesk(targetEvent: string, claimId: string) {
+    const data = (await request(
+      "/claims/" + claimId + "/review",
+      undefined,
+      targetEvent,
+    )) as ReviewDesk;
+    setDesk(data);
+    setDeskReceipt(undefined);
+    if (data.claim.receiptKey) {
+      setDeskReceipt(
+        (await request(
+          "/claims/" + claimId + "/receipt",
+          undefined,
+          targetEvent,
+        )) as Receipt,
+      );
+    }
   }
   async function run(fn: () => Promise<void>) {
     setBusy(true);
@@ -142,9 +235,15 @@ export default function LiveLedger() {
   async function signin(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
-    if (f.get("user") === "judge") {
-      if (f.get("password") !== "CodeQuestDemo") {
-        say("Use the public demo password: CodeQuestDemo");
+    const enteredUser = String(f.get("username") || "").trim();
+    const enteredPass = String(f.get("password") || "");
+    if (!enteredUser) {
+      say("Enter a demo username (e.g. treasurer, member, reviewer-a).");
+      return;
+    }
+    if (enteredUser === "judge") {
+      if (enteredPass !== "CodeQuestDemo" && enteredPass !== "CodeQuest#2026") {
+        say("Use public password CodeQuest#2026 (or CodeQuestDemo for offline rehearsal).");
         return;
       }
       say("");
@@ -165,11 +264,8 @@ export default function LiveLedger() {
             AuthFlow: "USER_PASSWORD_AUTH",
             ClientId: client,
             AuthParameters: {
-              USERNAME:
-                f.get("user") === "other"
-                  ? String(f.get("username") || "").trim()
-                  : f.get("user"),
-              PASSWORD: f.get("password"),
+              USERNAME: enteredUser,
+              PASSWORD: enteredPass,
             },
           }),
         },
@@ -178,7 +274,7 @@ export default function LiveLedger() {
       if (!d.AuthenticationResult)
         throw Error(
           d.__type?.includes("NotAuthorized")
-            ? "The password does not match this demo account. Check the selected account and use its team-issued password."
+            ? "Invalid username or password. Use one of treasurer, member, reviewer-a, reviewer-b with public judge password CodeQuest#2026."
             : d.message || "Unable to sign in. Please try again.",
         );
       const t = d.AuthenticationResult.AccessToken;
@@ -187,16 +283,34 @@ export default function LiveLedger() {
     });
   }
   const pending = ledger?.claims.filter((c) => c.status === "Pending") || [];
-  async function mutate(path: string, fields: object) {
+  async function mutate(
+    path: string,
+    fields: object,
+    refreshDeskClaimId?: string,
+  ) {
     await run(async () => {
-      const next = await request(path, {
-        ...fields,
-        version: ledger?.budget.version,
-      });
-      set(next);
-      if (next.role === "Treasurer")
-        setPortfolio((await request("/portfolio")).ranking);
-      say("Ledger updated.");
+      try {
+        const next = await request(path, {
+          ...fields,
+          version: ledger?.budget.version,
+        });
+        set(next);
+        if (next.role === "Treasurer")
+          setPortfolio((await request("/portfolio")).ranking);
+        if (refreshDeskClaimId) await loadLiveDesk(event, refreshDeskClaimId);
+        say("Ledger updated.");
+      } catch (err) {
+        if ((err as { status?: number }).status === 409) {
+          try {
+            const refreshed = await request();
+            set(refreshed);
+            if (refreshed.role === "Treasurer")
+              setPortfolio((await request("/portfolio")).ranking);
+            if (refreshDeskClaimId) await loadLiveDesk(event, refreshDeskClaimId);
+          } catch {}
+        }
+        throw err;
+      }
     });
   }
   function ranking(list: Priority[]) {
@@ -354,47 +468,52 @@ export default function LiveLedger() {
             <ShieldCheck size={27} aria-hidden="true" />
             <h2>Sign in to Club Treasury</h2>
             <p>
-              Select an account and enter the password issued for that account.
+              Enter your demo username and the single public judge password to
+              test the live AWS ledger across roles.
             </p>
-            <label>
-              Demo account
-              <select
-                name="user"
-                value={account}
+            <div className="tools">
+              {[
+                ["treasurer", "Treasurer"],
+                ["member", "Member"],
+                ["reviewer-a", "Reviewer A"],
+                ["reviewer-b", "Reviewer B"],
+              ].map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => {
+                    setUsernameInput(id);
+                    say("");
+                  }}
+                >
+                  {label} ({id})
+                </button>
+              ))}
+            </div>
+            <label htmlFor="demo-username">
+              Username
+              <input
+                id="demo-username"
+                name="username"
+                value={usernameInput}
+                autoComplete="username"
+                required
                 onChange={(e) => {
-                  chooseAccount(e.target.value);
+                  setUsernameInput(e.target.value);
                   say("");
                 }}
-              >
-                <option value="judge">
-                  Public judge demo · Practice ledger
-                </option>
-                <option value="treasurer">Treasurer · Final decisions</option>
-                <option value="reviewer-a">Reviewer A · Approver</option>
-                <option value="reviewer-b">Reviewer B · Approver</option>
-                <option value="member">Club member · Submitter</option>
-                <option value="other">Other assigned account</option>
-              </select>
+              />
             </label>
-            {account === "other" && (
-              <label>
-                Cognito username
-                <input name="username" autoComplete="username" required />
-              </label>
-            )}
             <label htmlFor="demo-password">
-              {account === "judge"
-                ? "Demo password: CodeQuestDemo"
-                : "Account password"}
+              Public judge password: <code>CodeQuest#2026</code>
             </label>
             <div className="passwordBox">
               <input
-                key={account}
-                defaultValue={account === "judge" ? "CodeQuestDemo" : ""}
                 id="demo-password"
                 name="password"
                 autoComplete="current-password"
                 type={showPassword ? "text" : "password"}
+                placeholder="Enter CodeQuest#2026"
                 required
                 onChange={() => say("")}
                 aria-describedby={msg ? "signin-message" : undefined}
@@ -413,14 +532,27 @@ export default function LiveLedger() {
               </p>
             )}
             <button className="enter" disabled={busy}>
-              {busy ? "Signing in…" : "Open workspace"}
+              {busy ? "Signing in…" : "Open live workspace"}
               <ArrowRight size={18} />
             </button>
+            <button
+              type="button"
+              onClick={() => {
+                say("");
+                approvePreview("");
+                openPreview(true);
+              }}
+            >
+              Or open offline practice simulation (no sign-in)
+            </button>
             <details>
-              <summary>Where do I get my password?</summary>
+              <summary>Public judge credentials &amp; roles</summary>
               <p>
-                Ask the team lead for the selected demo account’s password.
-                Personal email and AWS console passwords cannot be used here.
+                Single public judge password for all AWS Cognito demo accounts:{" "}
+                <b>CodeQuest#2026</b>. Roles: <b>treasurer</b> (events, budget,
+                Review Desk approvals, closeout CSV), <b>member</b> (submit
+                claims &amp; receipts), <b>reviewer-a</b> / <b>reviewer-b</b>{" "}
+                (review &amp; request clarification).
               </p>
             </details>
           </form>
@@ -478,6 +610,8 @@ export default function LiveLedger() {
                 sessionStorage.removeItem("treasury-token");
                 login("");
                 set(undefined);
+                setDesk(undefined);
+                setDeskReceipt(undefined);
               }}
             >
               Sign out
@@ -613,6 +747,247 @@ export default function LiveLedger() {
                     approving work.
                   </p>
                   {ranking(portfolio)}
+                  <div className="tools">
+                    <button
+                      disabled={busy}
+                      onClick={() =>
+                        run(async () => {
+                          const { csv } = (await request("/closeout")) as {
+                            csv: string;
+                          };
+                          downloadBlob(
+                            new Blob(["\uFEFF", csv], {
+                              type: "text/csv;charset=utf-8",
+                            }),
+                            "event-closeout.csv",
+                          );
+                        })
+                      }
+                    >
+                      Export approved expenses CSV
+                    </button>
+                  </div>
+                </section>
+              )}
+              {desk && ledger.role !== "Member" && (
+                <section
+                  className="review-desk"
+                  id="live-review-desk"
+                  aria-label="Treasurer Review Desk"
+                >
+                  <div className="tools">
+                    <div>
+                      <small>TREASURER REVIEW DESK</small>
+                      <h2>{desk.claim.title}</h2>
+                      <p>
+                        {desk.claim.status} · {money(desk.claim.amountPaise)}
+                        {desk.claim.deadline
+                          ? " · Due " + desk.claim.deadline
+                          : ""}
+                      </p>
+                      {desk.claim.purpose && <p>{desk.claim.purpose}</p>}
+                    </div>
+                    <div className="tools">
+                      <button
+                        disabled={busy}
+                        onClick={() =>
+                          run(() => loadLiveDesk(event, desk.claim.id))
+                        }
+                      >
+                        Refresh preview
+                      </button>
+                      <button
+                        disabled={busy}
+                        onClick={() => {
+                          setDesk(undefined);
+                          setDeskReceipt(undefined);
+                        }}
+                      >
+                        Close
+                      </button>
+                    </div>
+                  </div>
+                  <dl className="desk-stats">
+                    {[
+                      ["Allocated", desk.allocatedPaise],
+                      ["Approved", desk.approvedPaise],
+                      ["Pending", desk.pendingPaise],
+                      ["Available", desk.availablePaise],
+                      ["Other pending", desk.otherPendingPaise],
+                    ].map(([label, value]) => (
+                      <div key={label}>
+                        <dt>{label}</dt>
+                        <dd>{money(Number(value))}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                  <div className="accessLayout">
+                    <article>
+                      <h3>Receipt</h3>
+                      {!desk.claim.receiptKey ? (
+                        <p>No receipt attached.</p>
+                      ) : deskReceipt ? (
+                        <>
+                          {deskPreviewUrl &&
+                            (deskReceipt.type === "application/pdf" ? (
+                              <iframe
+                                className="desk-receipt"
+                                src={deskPreviewUrl}
+                                title="Private PDF receipt"
+                                sandbox=""
+                              />
+                            ) : (
+                              <img
+                                className="desk-receipt"
+                                src={deskPreviewUrl}
+                                alt="Private receipt attached to this claim"
+                              />
+                            ))}
+                          <button
+                            disabled={busy}
+                            onClick={() =>
+                              downloadBlob(
+                                receiptBlob(deskReceipt),
+                                deskReceipt.name || "receipt",
+                              )
+                            }
+                          >
+                            Download receipt
+                          </button>
+                        </>
+                      ) : (
+                        <p>Receipt preview unavailable.</p>
+                      )}
+                    </article>
+                    <article>
+                      <h3>Exact file matches</h3>
+                      {!desk.claim.receiptKey ? (
+                        <p>No receipt attached.</p>
+                      ) : desk.receiptCheckStatus === "UNCHECKED_LEGACY" ? (
+                        <p className="desk-warning">
+                          Unchecked — this legacy receipt was uploaded before
+                          SHA-256 fingerprinting and has not been backfilled.
+                        </p>
+                      ) : !desk.matches.length ? (
+                        <>
+                          <p>
+                            No indexed exact file match found across demo
+                            events.
+                          </p>
+                          {(desk.uncheckedReceiptsCount ?? 0) > 0 && (
+                            <p className="desk-warning">
+                              {desk.uncheckedReceiptsCount} older claim(s) in
+                              this event have no SHA-256 fingerprint and remain
+                              unchecked.
+                            </p>
+                          )}
+                        </>
+                      ) : (
+                        <>
+                          <p className="desk-warning">
+                            Exact file match — the receipt bytes match a
+                            submitted version of another claim.
+                          </p>
+                          <ul>
+                            {desk.matches.map((match) => (
+                              <li key={match.claimId}>
+                                {match.title} ({match.eventId}) ·{" "}
+                                {new Date(
+                                  match.submittedAt,
+                                ).toLocaleDateString()}
+                              </li>
+                            ))}
+                          </ul>
+                        </>
+                      )}
+                    </article>
+                  </div>
+                  {desk.claim.status === "Pending" && (
+                    <form
+                      key={desk.claim.id + "-" + desk.version}
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const f = new FormData(e.currentTarget);
+                        const op = (
+                          e.nativeEvent as SubmitEvent
+                        ).submitter?.getAttribute("value");
+                        if (op)
+                          void mutate(
+                            "/claims/" + desk.claim.id + "/" + op,
+                            {
+                              reason: f.get("reason"),
+                              acknowledgeDuplicate:
+                                f.get("acknowledge") === "on",
+                            },
+                            desk.claim.id,
+                          );
+                      }}
+                    >
+                      <label>
+                        Decision reason
+                        <input name="reason" required maxLength={500} />
+                      </label>
+                      {desk.matches.length > 0 &&
+                        desk.eligible &&
+                        ledger.role === "Treasurer" && (
+                          <label className="desk-check">
+                            <input type="checkbox" name="acknowledge" /> I
+                            reviewed the exact file match and have documented
+                            why approval is appropriate.
+                          </label>
+                        )}
+                      {desk.projectedPaise !== null && (
+                        <p
+                          className={
+                            desk.projectedPaise < 0
+                              ? "desk-warning"
+                              : "desk-estimate"
+                          }
+                        >
+                          {money(desk.availablePaise)} available.{" "}
+                          {desk.projectedPaise < 0
+                            ? "Approving this " +
+                              money(desk.claim.amountPaise) +
+                              " claim would exceed the budget by " +
+                              money(-desk.projectedPaise)
+                            : "Approving this " +
+                              money(desk.claim.amountPaise) +
+                              " claim would leave " +
+                              money(desk.projectedPaise)}
+                          .
+                        </p>
+                      )}
+                      <div className="tools">
+                        {ledger.role === "Treasurer" && (
+                          <button
+                            value="approve"
+                            disabled={busy || !desk.eligible}
+                          >
+                            Approve funding
+                          </button>
+                        )}
+                        <button value="clarify" disabled={busy}>
+                          Request clarification
+                        </button>
+                        <button value="reject" disabled={busy}>
+                          Reject
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                  <h3>Claim timeline</h3>
+                  {desk.audit.length === 0
+                    ? "No claim events yet."
+                    : desk.audit.map((a) => (
+                        <p key={a.SK}>
+                          {a.action} · {a.reason}{" "}
+                          {new Date(a.timestamp).toLocaleString()} · Recorded by{" "}
+                          {a.approver}
+                          {a.acknowledgedDuplicate
+                            ? " · Exact file match acknowledged"
+                            : ""}
+                        </p>
+                      ))}
                 </section>
               )}
               {ledger.role !== "Member" && (
@@ -633,23 +1008,13 @@ export default function LiveLedger() {
                       f = new FormData(form);
                     void run(async () => {
                       const file = f.get("receipt") as File;
-                      let receipt;
-                      if (file?.size) {
-                        if (file.size > 1048576)
-                          throw Error("Maximum receipt size is 1 MB");
-                        const bytes = new Uint8Array(await file.arrayBuffer());
-                        receipt = btoa(
-                          Array.from(bytes, (b) => String.fromCharCode(b)).join(
-                            "",
-                          ),
-                        );
-                      }
+                      const receiptFields = await encodeReceiptFile(file);
                       await request("/claims", {
                         title: f.get("title"),
                         purpose: f.get("purpose"),
                         deadline: f.get("deadline"),
                         amountPaise: Math.round(Number(f.get("amount")) * 100),
-                        receipt,
+                        ...receiptFields,
                       });
                       set(await request());
                       form.reset();
@@ -709,19 +1074,28 @@ export default function LiveLedger() {
                         · {money(c.amountPaise)}
                       </p>
                     </div>
+                    {ledger.role !== "Member" && (
+                      <button
+                        disabled={busy}
+                        onClick={() =>
+                          run(() => loadLiveDesk(event, c.id))
+                        }
+                      >
+                        Open Review Desk
+                      </button>
+                    )}
                     {c.receiptKey && (
                       <button
                         disabled={busy}
                         onClick={() =>
                           run(async () => {
-                            const { data } = await request(
+                            const file = (await request(
                               "/claims/" + c.id + "/receipt",
+                            )) as Receipt;
+                            downloadBlob(
+                              receiptBlob(file),
+                              file.name || "demo-receipt",
                             );
-                            const a = document.createElement("a");
-                            a.href =
-                              "data:application/octet-stream;base64," + data;
-                            a.download = "demo-receipt";
-                            a.click();
                           })
                         }
                       >
@@ -745,9 +1119,22 @@ export default function LiveLedger() {
                             e.nativeEvent as SubmitEvent
                           ).submitter?.getAttribute("value");
                           if (op)
-                            void mutate("/claims/" + c.id + "/" + op, {
-                              reason: f.get("reason"),
-                            });
+                            void (async () => {
+                              try {
+                                const extraReceipt =
+                                  op === "reply"
+                                    ? await encodeReceiptFile(
+                                        f.get("file") as File | null,
+                                      )
+                                    : {};
+                                await mutate("/claims/" + c.id + "/" + op, {
+                                  reason: f.get("reason"),
+                                  ...extraReceipt,
+                                });
+                              } catch (err) {
+                                say((err as Error).message);
+                              }
+                            })();
                         }}
                       >
                         <label>
@@ -757,9 +1144,15 @@ export default function LiveLedger() {
                           <input name="reason" required maxLength={500} />
                         </label>
                         {ledger.role === "Member" ? (
-                          <button value="reply" disabled={busy}>
-                            Send clarification
-                          </button>
+                          <>
+                            <label>
+                              Corrected receipt (optional)
+                              <input name="file" type="file" />
+                            </label>
+                            <button value="reply" disabled={busy}>
+                              Send clarification
+                            </button>
+                          </>
                         ) : (
                           <div className="tools">
                             {ledger.role === "Treasurer" && (

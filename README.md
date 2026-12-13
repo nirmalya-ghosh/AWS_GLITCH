@@ -9,7 +9,7 @@ Student clubs submit reimbursement claims against event budgets. A lightweight t
 The separate authenticated community workspace (`/community/`) adds Google sign-in via Cognito, first-time SES email OTP verification, group membership & transfers, assigned Sub-Treasurers, a club-wide Main Treasurer oversight dashboard, the **Treasurer Review Desk** (with SHA-256 exact-match duplicate warnings and integer-paise budget previews), and **Event Closeout CSV** exports. See the full [role matrix, architecture, fingerprint coverage, setup, and 2-minute judge walkthrough](docs/community-workspace.md).
 
 - **Requires authenticated `/community/` access**: Real Google sign-in, SES OTP onboarding, group join/transfer approvals, private S3 receipt inspection, duplicate exact-match acknowledgement, atomic approvals, club-wide Main Treasurer oversight, and event closeout CSV downloads.
-- **Public fallback (no Google/SES required)**: The original **Public judge demo** at `/` (`https://aws-glitch-treasury.vercel.app`) runs in-browser with password `CodeQuestDemo` as a clearly labelled simulation/practice demo, alongside the existing Cognito practice accounts.
+- **Public live demo & practice fallback (no Google/SES required)**: At `/` (`https://aws-glitch-treasury.vercel.app`), judges can sign in with **Username** + **Password** using the single public judge password **`CodeQuest#2026`** across all four Cognito demo accounts (`treasurer`, `member`, `reviewer-a`, `reviewer-b`), or open the offline in-browser simulation (`judge` / `CodeQuestDemo`). Both the live demo ledger (`/`) and `/community/` now include the **Treasurer Review Desk** (per-claim budget preview, duplicate receipt exact-match warnings, private receipt preview, claim timeline, `409` stale refresh) and **Event Closeout CSV** export.
 
 ### Quick 2-minute judge walkthrough (`/community/`)
 
@@ -20,12 +20,12 @@ The separate authenticated community workspace (`/community/`) adds Google sign-
 
 ## Judge walkthrough
 
-1. Choose **Public judge demo** with password **CodeQuestDemo** for a browser-only practice example. For the live workflow, use the separate Cognito accounts below.
-2. Sign in as **Treasurer**. Create an event and set its budget. In **Manage assigned accounts**, enter the member and approver usernames for this event. Cognito group membership and the event assignment must both match. Accounts without an assignment cannot open the event or its receipts.
-3. As **Club member**, choose the assigned event and submit an expense with a purpose, optional deadline and optional fictional receipt (up to 1 MiB). Members can read their own claims, reasons and decision history.
-4. As an assigned reviewer, **Request clarification** or **Reject**, with a reason. Members may answer a clarification to return the claim to Pending. The history retains both the question and the answer.
-5. As treasurer, inspect **Event funding order** and approve the highest-ranked affordable work with a reason. A reviewer cannot finalize funding. For example, mandatory safety permits rank ahead of optional souvenirs even if the souvenir request was submitted first.
-6. In **Adjust event budget**, enter a revised total and reason. The ledger preserves committed spending, recalculates available funds and displays the updated **Club funding priorities**. This list considers the combined remaining funds of all events and proposes which pending work to fund or defer. The treasurer adjusts actual event allocations before approving. The list itself moves no money.
+1. On https://aws-glitch-treasury.vercel.app, enter a demo **Username** (`treasurer`, `member`, `reviewer-a`, or `reviewer-b`) and the single public judge password **`CodeQuest#2026`** (or click **Or open offline practice simulation** for the browser-only rehearsal).
+2. Sign in as **treasurer** (`CodeQuest#2026`). Create an event and set its budget, or open an existing event. In **Manage assigned accounts**, enter `member` and `reviewer-a, reviewer-b` so those Cognito usernames have event access.
+3. Sign in as **member** (`CodeQuest#2026`), choose the assigned event, and submit an expense with a purpose, optional deadline, and optional fictional receipt (up to 1 MiB). Upload the same receipt twice to test exact-match SHA-256 detection.
+4. Sign in as **reviewer-a** or **treasurer** (`CodeQuest#2026`), click **Open Review Desk** to inspect the private receipt preview, exact file match warnings, and per-claim budget preview, then **Request clarification**, **Reject**, or **Approve funding** (acknowledging any duplicate match when appropriate).
+5. As **treasurer**, inspect **Event funding order**, **Club funding priorities**, and click **Export approved expenses CSV** to download `event-closeout.csv` containing strictly approved expenses.
+6. In **Adjust event budget**, enter a revised total and reason. The ledger preserves committed spending, recalculates available funds, and blocks cuts below already-approved spending.
 
 The team lead can copy an account password on the original Windows deployment machine:
 

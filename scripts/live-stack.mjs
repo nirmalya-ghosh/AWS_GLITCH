@@ -155,6 +155,8 @@ for (const [id, RouteKey] of Object.entries({
   Clarify: "POST /events/{eventId}/claims/{claimId}/clarify",
   Reply: "POST /events/{eventId}/claims/{claimId}/reply",
   Receipt: "GET /events/{eventId}/claims/{claimId}/receipt",
+  Review: "GET /events/{eventId}/claims/{claimId}/review",
+  Closeout: "GET /events/{eventId}/closeout",
   Read: "GET /events/{eventId}",
   Submit: "POST /events/{eventId}/claims",
   Approve: "POST /events/{eventId}/claims/{claimId}/approve",

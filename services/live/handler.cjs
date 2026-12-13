@@ -143,7 +143,8 @@ async function saveReceipt(body, claim, context, eventId, auditItem) {
       ContentType: "application/octet-stream",
     }),
   );
-  if (!context) return { receiptKey };
+  const receiptGroup = context ? context.group : "demo";
+  const receiptEvent = context ? context.event : eventId;
   const receiptSha256 = createHash("sha256").update(bytes).digest("hex");
   const receiptName =
     typeof body.receiptName === "string" && body.receiptName.trim()
@@ -153,7 +154,7 @@ async function saveReceipt(body, claim, context, eventId, auditItem) {
     const stale = await pages(QueryCommand, {
       KeyConditionExpression: "PK=:group AND begins_with(SK,:prefix)",
       ExpressionAttributeValues: {
-        ":group": "RECEIPTS#" + context.group,
+        ":group": "RECEIPTS#" + receiptGroup,
         ":prefix": claim.receiptSha256 + "#" + claim.id,
       },
     });
@@ -166,10 +167,10 @@ async function saveReceipt(body, claim, context, eventId, auditItem) {
   if (claim.receiptSha256 !== receiptSha256) {
     auditItem.push(
       put({
-        PK: "RECEIPTS#" + context.group,
+        PK: "RECEIPTS#" + receiptGroup,
         SK: receiptSha256 + "#" + claim.id + "#" + revision,
         claimId: claim.id,
-        eventId: context.event,
+        eventId: receiptEvent,
         title: claim.title,
         submittedAt: new Date().toISOString(),
       }),
@@ -540,7 +541,7 @@ async function handle(e, context) {
       });
     }
     if (route.endsWith("/closeout")) {
-      if (!context || !manager) fail(403, "Treasurer access required");
+      if (!manager) fail(403, "Treasurer access required");
       const approved = state.claims.filter((item) => item.status === "Approved");
       return reply(200, {
         csv: closeout(state),
@@ -551,7 +552,9 @@ async function handle(e, context) {
     const c = claimId ? state.claims.find((r) => r.id === claimId) : undefined;
     if (claimId && !c) fail(404, "Claim unavailable");
     if (route.endsWith("/review")) {
-      if (!context || !manager) fail(403, "Treasurer access required");
+      if (member || (context && !manager))
+        fail(403, "Treasurer access required");
+      const receiptGroup = context ? context.group : "demo";
       const otherPendingPaise = state.claims
         .filter((item) => item.id !== c.id && isUnresolved(item))
         .reduce((sum, item) => sum + item.amountPaise, 0);
@@ -577,7 +580,7 @@ async function handle(e, context) {
             ? "CHECKED"
             : "UNCHECKED_LEGACY",
         uncheckedReceiptsCount,
-        matches: c.receiptSha256 ? await exactMatches(c, context.group) : [],
+        matches: c.receiptSha256 ? await exactMatches(c, receiptGroup) : [],
         audit: state.audit.filter((a) => a.claimId === c.id),
       });
     }
@@ -589,12 +592,8 @@ async function handle(e, context) {
       const bytes = Buffer.from(await object.Body.transformToByteArray());
       return reply(200, {
         data: bytes.toString("base64"),
-        ...(context
-          ? {
-              type: c.receiptType || receiptMediaType(bytes),
-              name: c.receiptName || "receipt",
-            }
-          : {}),
+        type: c.receiptType || receiptMediaType(bytes),
+        name: c.receiptName || "receipt",
       });
     }
     // Every mutation updates the same revision so concurrent submissions, reviews,
@@ -705,8 +704,9 @@ async function handle(e, context) {
         reason = note(body.reason);
         if (route.endsWith("/approve")) {
           if (!manager) fail(403, "Final approval requires the treasurer");
-          const matches = context ? await exactMatches(c, context.group) : [];
-          if (context && !body.acknowledgeDuplicate && matches.length)
+          const receiptGroup = context ? context.group : "demo";
+          const matches = await exactMatches(c, receiptGroup);
+          if (!body.acknowledgeDuplicate && matches.length)
             fail(
               409,
               "Acknowledge the exact file match and document why approval is appropriate.",
@@ -737,7 +737,7 @@ async function handle(e, context) {
         } else fail(404, "Unknown action");
       }
       const corrected =
-        context && route.endsWith("/reply") && body.receipt !== undefined
+        route.endsWith("/reply") && body.receipt !== undefined
           ? await saveReceipt(body, c, context, eventId, extra)
           : null;
       if (corrected) action = "Clarification resubmitted with receipt";

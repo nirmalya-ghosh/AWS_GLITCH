@@ -1,6 +1,6 @@
 {
-  "event": "policy-cdbc3395-a287-4c29-834b-50a67971df41",
-  "verifiedAt": "2026-12-13T10:54:35.797Z",
+  "event": "policy-051c339b-3431-4349-8df9-46ac22af1d7b",
+  "verifiedAt": "2026-12-13T13:33:03.287Z",
   "checks": [
     "unassigned access denied",
     "approver cannot approve",
