@@ -3,6 +3,7 @@
 import { useEffect, useRef } from "react";
 import { Lock, X } from "lucide-react";
 import { GitHubRepoLink } from "@/components/GitHubRepoLink";
+import { TreasuryAiHelp } from "@/components/TreasuryAiHelp";
 
 type HowItWorksModalProps = {
   open: boolean;
@@ -246,6 +247,7 @@ export function HowItWorksModal({ open, onClose }: HowItWorksModalProps) {
           confirm only the single approved claim appears.
         </p>
 
+        <TreasuryAiHelp />
         <div className="how-modal-foot">
           <GitHubRepoLink />
           <button type="button" onClick={onClose}>

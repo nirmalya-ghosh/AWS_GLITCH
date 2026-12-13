@@ -12,6 +12,15 @@
 
 ---
 
+## Current deployment
+
+- [Event Workspace](https://aws-glitch-treasury.vercel.app/) is the browser-based judge sandbox. Choose Member, Sub-Treasurer, or Main Treasurer, then load a pre-seeded scenario or start from scratch.
+- [Community Workspace](https://aws-glitch-treasury.vercel.app/community/) is the AWS-backed workspace for Google sign-in, group access, claims and decisions.
+- **How it works → Ask the AI guide** uses Gemini Nano on compatible Chrome devices. It answers questions about the product guide, roles, claims and approvals. The first use may download the model. The assistant has no access to workspace records or decision actions. [Chrome Prompt API](https://developer.chrome.com/docs/ai/prompt-api)
+- The AWS event API and the extended CDK environment described below are separate from the public sandbox.
+
+The production smoke check covered both routes and the demo notification flow. Local tests covered role guards, the claim lifecycle, and OTP rules with mocked mail delivery. Real delivery and signed-in multi-account browser workflows require separate pilot checks.
+
 ## Table of Contents
 
 1. [Problem Statement & Guardrails](#1-problem-statement--guardrails)
@@ -49,24 +58,13 @@ Campus clubs lose receipts across group chats, leave members waiting weeks witho
 
 The deployed Next.js frontend ([`apps/web`](apps/web)) exposes three distinct workflows tailored for live AWS judging, real multi-group club operations, and offline rehearsal:
 
-1. **Public Live AWS Judge Demo (`/` at `https://aws-glitch-treasury.vercel.app`)**
-   - Protected by Cognito JWT authentication with a unified public judge password (**`CodeQuest#2026`**) across four isolated demo accounts: `treasurer`, `member`, `reviewer-a`, and `reviewer-b`.
-   - Pre-seeded with two ready events: **`Campus TechFest — Judge Demo`** (`recording-16a9ac8a552c49869c70c3f58c54e012`) and **`Campus TechFest — Fresh Replay`** (`replay-techfest-demo`), each with ₹3,000.00 available, all four judge accounts already assigned, and two ₹2,000.00 pending claims (**`Mandatory safety permit`** with **`safety-permit-receipt.pdf`** and **`Optional souvenir gifts`** with **`souvenir-gifts-receipt.pdf`**).
-   - Includes a **Copy demo link** button so judges can open the event directly to the Review Desk (`/?event=...&section=review&claim=...`) with zero setup, role-specific **Next action** banners (`Reply to clarification` / `Submit expense` for Members, `Review next claim` for Reviewers/Treasurers), a locked **How it works** modal (`HowItWorksModal.tsx`), and dedicated URL-synced section pages.
-   - **Flow**:
-     - `treasurer` uses **Manage assigned accounts** or creates a fresh event budget and adjusts allocations (blocked if reduced below committed spend).
-     - `member` sees supported file types (`PDF, PNG, JPG/JPEG, TXT`) and `1 MB` size limit upfront, previews/downloads the attached filename before submit, receives explicit save-status errors if an upload fails (`Your claim was not saved`), or replies to clarifications with a replacement receipt (`corrected-receipt.pdf`).
-     - `reviewer-a` / `reviewer-b` / `treasurer` inspect **Event funding order** (ranked by [`priority.cjs`](services/live/priority.cjs)), open the **Treasurer Review Desk** (`GET /events/{eventId}/claims/{claimId}/review`), inspect the private S3 receipt, check **Exact file match** warnings (e.g. **`safety-permit-receipt.pdf`** vs **`safety-permit-copy.pdf`**) and per-claim budget projections, and execute **Approve**, **Request clarification**, or **Reject**.
-     - `treasurer` downloads **`event-closeout.csv`** (`GET /events/{eventId}/closeout`) containing strictly approved expenses with spreadsheet formula injection neutralized.
+1. **Public Event Workspace** runs the three-persona judge sandbox in the browser. The legacy AWS event API is covered separately in the backend reference.
 
 2. **Authenticated Community Workspace (`/community/` at `https://aws-glitch-treasury.vercel.app/community/`)**
    - Uses **Google OAuth 2.0 (PKCE) via Amazon Cognito** + automatic **6-digit email OTP verification** (valid for 10 minutes) delivered by **Gmail API (`users.messages.send` from `nirmalyaghosh2127@gmail.com`)** via AWS Secrets Manager (`club-treasury-live/gmail-otp`), with Amazon SES available only when explicitly configured (`CommunityOtpProvider=ses`, never silent fallback). Non-founder users see masked destination emails, explicit delivery states (`sending`, `sent`, `error`), and a 60-second resend countdown; the configured founder (`nirmalyaghosh2127@gmail.com`) auto-verifies (`autoVerifyFounder`) as `Main Treasurer`.
    - Implements the complete A–E club workflow with one clear **Next action** card on every role's home screen (`Reply to clarification` / `Submit expense` for Members; `Review next claim` / `Handle join requests` for Sub-Treasurers; highest overspend-risk group / oldest unresolved item for Main Treasurer), **Archive group** as the default read-only way to close a group (permanent deletion reserved strictly for empty groups), plus group-scoped **Review Desk**, SHA-256 duplicate warnings, and **Event Closeout CSV**.
 
-3. **Offline Practice Simulation (`/` -> "Or open offline practice simulation")**
-   - Runs entirely in the browser (`judge` / `CodeQuestDemo`) using **`Mandatory safety permit`** and **`Optional souvenir gifts`** against a ₹3,000.00 budget as a zero-credential fallback clearly badged as `PUBLIC JUDGE DEMO · LOCAL SIMULATION`.
-
-4. **Design System, Brand Icons & Mobile-First Responsive UX**
+3. **Design System, Brand Icons & Mobile-First Responsive UX**
    - Styled with self-hosted **Plus Jakarta Sans** (`400`–`800`) and **JetBrains Mono** (`500`–`700`) via `@fontsource`, custom Sovereign Emerald landmark favicons ([`icon.svg`](apps/web/public/icon.svg), [`favicon.ico`](apps/web/public/favicon.ico), [`apple-touch-icon.png`](apps/web/public/apple-touch-icon.png)), and header/guide GitHub links ([`GitHubRepoLink.tsx`](apps/web/src/components/GitHubRepoLink.tsx)).
    - Configured with `viewport-fit=cover`, safe-area padding, `16px` mobile form inputs (preventing iOS auto-zoom), `>= 44px` touch targets, a single-row horizontally swipeable `.page-nav` pill bar on phones (`<= 680px`), adaptive 2-column metric grids (`<= 480px`), responsive `Review Desk` receipt & stats stacking, `92dvh` locked modal framing with horizontally scrollable reference tables, and `overflow-wrap: anywhere` for long email/UUID values.
 
@@ -144,7 +142,7 @@ Every route and section in Club Treasury opens on its own focused view (synced v
 
 ### 3.2 Public Live AWS Demo & Offline Rehearsal Pages (`/`)
 
-Implemented in [`apps/web/src/components/LiveLedger.tsx`](apps/web/src/components/LiveLedger.tsx):
+The AWS event controls below document the legacy event flow. The current public sandbox uses browser state and the three persona chooser. Implemented in [`apps/web/src/components/LiveLedger.tsx`](apps/web/src/components/LiveLedger.tsx):
 
 | Page / Section (`?section=`) | Available Roles | Functions & Controls on That Page |
 |---|---|---|
@@ -163,7 +161,7 @@ Implemented in [`apps/web/src/components/LiveLedger.tsx`](apps/web/src/component
 
 ### 3.3 Authenticated Community Workspace Pages (`/community/`)
 
-Implemented in [`apps/web/src/app/community/page.tsx`](apps/web/src/app/community/page.tsx):
+The AWS event controls below document the legacy event flow. The current public sandbox uses browser state and the three persona chooser. Implemented in [`apps/web/src/app/community/page.tsx`](apps/web/src/app/community/page.tsx):
 
 | Page / View (`?section=`) | Available Roles | Functions & Controls on That Page |
 |---|---|---|
@@ -366,13 +364,11 @@ flowchart LR
 
 ## 7. 2-Minute Judge Walkthroughs
 
-### Path A: Public Live AWS Demo (`/` — Zero Setup, Real Sydney AWS)
+### Path A: Public judge sandbox
 
-1. Open [https://aws-glitch-treasury.vercel.app](https://aws-glitch-treasury.vercel.app) (pre-targeted to **`Campus TechFest — Judge Demo`**, `recording-16a9ac8a552c49869c70c3f58c54e012`) and sign in using the unified public judge password **`CodeQuest#2026`** across four pre-assigned accounts: `treasurer`, `member`, `reviewer-a`, `reviewer-b` (or click **Or open offline practice simulation** for browser-only rehearsal). Need a clean rerun? Switch the event selector to **`Campus TechFest — Fresh Replay`** (`replay-techfest-demo`).
-2. As **`treasurer`** or **`reviewer-a`**: Click **Copy demo link** in the header/overview bar to copy a shareable direct link (`?event=...&section=review&claim=...`) that opens straight into the **Treasurer Review Desk**, or click the role **Next action** card (`Review next claim`).
-3. As **`member`**: Inspect the upfront upload guidance (`PDF, PNG, JPG/JPEG, TXT`, max `1 MB`), attach **`safety-permit-receipt.pdf`** (preview/download it before submit), and submit a second claim with identical bytes named **`safety-permit-copy.pdf`** to trigger SHA-256 matching.
-4. As **`reviewer-a`** or **`treasurer`**: Open **Review Desk** on **`Mandatory safety permit`** (₹2,000.00 against ₹3,000.00 available -> projected `₹1,000.00`) vs **`Optional souvenir gifts`** (₹2,000.00), check the private S3 PDF receipt and **Exact file match** warnings, then test **Request clarification**, **Reject**, or **Approve funding**.
-5. As **`treasurer`**: Click **Export approved expenses CSV** to download `event-closeout.csv` containing only **`Mandatory safety permit`**, then test **Adjust event budget** (confirms cuts below committed spend are rejected with `400`).
+1. Load a pre-seeded scenario or start from scratch on the home page.
+2. Switch between Member, Sub-Treasurer, and Main Treasurer to practice submitting a claim, reviewing requests, and checking the budget.
+3. Open Notifications, review a decision, and confirm it. Use How it works for the walkthrough.
 
 ### Path B: Authenticated Community Workspace (`/community/`)
 
