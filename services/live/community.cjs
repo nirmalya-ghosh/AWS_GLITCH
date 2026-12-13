@@ -138,7 +138,30 @@ function createCommunity({
       const sends = window === challenge?.window ? challenge.sends + 1 : 1;
       if (sends > 5) fail(429, "Too many codes requested. Try again later.");
       const otp = String(randomInt(0, 1_000_000)).padStart(6, "0"),
-        nonce = randomUUID();
+        nonce = randomUUID(),
+        expires = now + 600_000,
+        expiresAt = new Date(expires).toISOString();
+      try {
+        await sendCode(user.email, otp, { expiresAt, expiresInMinutes: 10 });
+      } catch (err) {
+        try {
+          await transaction([
+            put(
+              {
+                ...otpKey,
+                revision,
+                email: user.email,
+                sentAt: challenge?.sentAt || 0,
+                window,
+                sends,
+              },
+              previous,
+            ),
+          ]);
+        } catch {}
+        if (err && err.status) throw err;
+        fail(503, "Could not deliver a code. Try again in one minute.");
+      }
       await transaction([
         put(
           {
@@ -147,7 +170,7 @@ function createCommunity({
             nonce,
             email: user.email,
             sentAt: now,
-            expires: now + 600_000,
+            expires,
             window,
             sends,
             attempts: 0,
@@ -156,13 +179,7 @@ function createCommunity({
           previous,
         ),
       ]);
-      try {
-        await sendCode(user.email, otp);
-      } catch (err) {
-        if (err && err.status) throw err;
-        fail(503, "Could not deliver a code. Try again in one minute.");
-      }
-      return { sent: true };
+      return { sent: true, expiresAt };
     }
     if (
       !challenge?.hash ||

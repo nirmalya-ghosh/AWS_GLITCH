@@ -214,76 +214,179 @@ function closeout(state) {
   }
   return rows.map((row) => row.map(cell).join(",")).join("\r\n");
 }
-function buildOtpMimeMessage({ sender, to, code }) {
-  const boundary = "club_treasury_" + randomUUID().replace(/-/g, "");
+function buildOtpMimeMessage({
+  sender,
+  to,
+  code,
+  expiresAt,
+  expiresInMinutes = 10,
+}) {
   const cleanSender = String(sender || "").replace(/[\r\n]/g, "");
   const cleanTo = String(to || "").replace(/[\r\n]/g, "");
   const cleanCode = String(code || "").replace(/[\r\n]/g, "");
-  const textBody =
-    "Your Club Treasury verification code is " +
+  const cleanExpiry = String(expiresAt || "").replace(/[\r\n]/g, "");
+  const body =
+    "Your Club Treasury verification code is: " +
     cleanCode +
-    ".\r\n\r\nThis one-time code expires in 10 minutes. If you did not request this login, you can ignore this email.";
-  const htmlBody =
-    '<div style="font-family:system-ui,-apple-system,sans-serif;max-width:480px;margin:0 auto;padding:24px;border:1px solid #d5e2da;border-radius:12px;color:#12241c;">' +
-    '<p style="margin:0 0 8px;font-size:12px;letter-spacing:0.08em;color:#476356;text-transform:uppercase;">Club Treasury</p>' +
-    '<h2 style="margin:0 0 12px;font-size:20px;">Email verification code</h2>' +
-    '<p style="margin:0 0 16px;font-size:14px;line-height:1.5;">Enter this one-time 6-digit code to verify your email address:</p>' +
-    '<p style="margin:0 0 18px;font-size:28px;font-weight:700;letter-spacing:6px;font-family:monospace;color:#0d3426;">' +
-    cleanCode +
-    "</p>" +
-    '<p style="margin:0;font-size:12px;color:#476356;">This code expires in 10 minutes.</p>' +
-    "</div>";
+    "\r\n\r\n" +
+    "This code is valid for " +
+    expiresInMinutes +
+    " minutes" +
+    (cleanExpiry ? " (expires at " + cleanExpiry + ")." : ".") +
+    "\r\n\r\n" +
+    "If you did not request this verification code, you can ignore this email.";
   return [
-    "From: Club Treasury <" + cleanSender + ">",
+    "From: " + cleanSender,
     "To: " + cleanTo,
     "Reply-To: " + cleanSender,
-    "Subject: Your Club Treasury verification code: " + cleanCode,
+    "Subject: Your Club Treasury verification code",
     "MIME-Version: 1.0",
-    'Content-Type: multipart/alternative; boundary="' + boundary + '"',
-    "",
-    "--" + boundary,
     'Content-Type: text/plain; charset="UTF-8"',
     "",
-    textBody,
-    "",
-    "--" + boundary,
-    'Content-Type: text/html; charset="UTF-8"',
-    "",
-    htmlBody,
-    "",
-    "--" + boundary + "--",
+    body,
   ].join("\r\n");
+}
+let cachedGmailSecret = null;
+let cachedGmailAt = 0;
+function clearGmailSecretCache() {
+  cachedGmailSecret = null;
+  cachedGmailAt = 0;
+}
+async function loadGmailConfig({
+  secretId = process.env.COMMUNITY_GMAIL_SECRET_ID,
+  getSecret,
+  now = Date.now,
+} = {}) {
+  if (
+    cachedGmailSecret &&
+    now() - cachedGmailAt < 300_000 &&
+    !getSecret
+  ) {
+    return cachedGmailSecret;
+  }
+  let rawSecret;
+  if (getSecret) {
+    rawSecret = await getSecret(secretId);
+  } else {
+    if (!secretId) {
+      fail(
+        503,
+        "Gmail OTP sender secret is not configured. Re-deploy stack and authorize Gmail sending.",
+      );
+    }
+    const {
+      SecretsManagerClient,
+      GetSecretValueCommand,
+    } = require("@aws-sdk/client-secrets-manager");
+    const sm = new SecretsManagerClient({});
+    const res = await sm.send(
+      new GetSecretValueCommand({ SecretId: secretId }),
+    );
+    rawSecret = res.SecretString;
+  }
+  let parsed = {};
+  try {
+    parsed =
+      typeof rawSecret === "string"
+        ? JSON.parse(rawSecret)
+        : rawSecret && typeof rawSecret === "object"
+          ? rawSecret
+          : {};
+  } catch {
+    fail(
+      503,
+      "Gmail OTP secret could not be parsed. Re-run the Gmail sender authorization script.",
+    );
+  }
+  const clientId = String(parsed.clientId || parsed.client_id || "").trim();
+  const clientSecret = String(
+    parsed.clientSecret || parsed.client_secret || "",
+  ).trim();
+  const refreshToken = String(
+    parsed.refreshToken || parsed.refresh_token || "",
+  ).trim();
+  const sender = String(
+    parsed.sender ||
+      process.env.COMMUNITY_SES_FROM ||
+      process.env.COMMUNITY_FOUNDER_EMAIL ||
+      "",
+  ).trim();
+  if (!clientId || !clientSecret || !refreshToken || !sender) {
+    fail(
+      503,
+      "Gmail OTP sender (" +
+        (sender || "configured sender") +
+        ") is not authorized yet. Authorize Gmail sending and retry.",
+    );
+  }
+  const config = { clientId, clientSecret, refreshToken, sender };
+  if (!getSecret) {
+    cachedGmailSecret = config;
+    cachedGmailAt = now();
+  }
+  return config;
 }
 async function sendOtpViaGmailApi({
   email,
   code,
+  expiresAt,
+  expiresInMinutes = 10,
   sender,
   clientId,
   clientSecret,
   refreshToken,
+  secretId = process.env.COMMUNITY_GMAIL_SECRET_ID,
+  getSecret,
   fetchImpl = fetch,
 }) {
+  const creds =
+    clientId && clientSecret && refreshToken && sender
+      ? { clientId, clientSecret, refreshToken, sender }
+      : await loadGmailConfig({ secretId, getSecret });
+  const activeSender = sender || creds.sender;
   const tokenRes = await fetchImpl("https://oauth2.googleapis.com/token", {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
       grant_type: "refresh_token",
-      client_id: clientId,
-      client_secret: clientSecret,
-      refresh_token: refreshToken,
+      client_id: creds.clientId,
+      client_secret: creds.clientSecret,
+      refresh_token: creds.refreshToken,
     }),
   });
   const tokenData = await tokenRes.json().catch(() => ({}));
   if (!tokenRes.ok || !tokenData.access_token) {
+    const errCode = tokenData.error || String(tokenRes.status);
+    if (
+      errCode === "invalid_grant" ||
+      errCode === "invalid_client" ||
+      errCode === "unauthorized_client"
+    ) {
+      clearGmailSecretCache();
+      fail(
+        503,
+        "Gmail OTP sender authorization has expired or been revoked (" +
+          errCode +
+          "). Re-authorize " +
+          activeSender +
+          " and try again.",
+      );
+    }
     fail(
       503,
-      "Gmail API OAuth token refresh failed (" +
-        (tokenData.error || tokenRes.status) +
-        "). Re-authorize Gmail sending.",
+      "Gmail OTP token exchange failed (" +
+        errCode +
+        "). Retry in a moment.",
     );
   }
   const raw = Buffer.from(
-    buildOtpMimeMessage({ sender, to: email, code }),
+    buildOtpMimeMessage({
+      sender: activeSender,
+      to: email,
+      code,
+      expiresAt,
+      expiresInMinutes,
+    }),
     "utf8",
   ).toString("base64url");
   const sendRes = await fetchImpl(
@@ -299,11 +402,28 @@ async function sendOtpViaGmailApi({
   );
   if (!sendRes.ok) {
     const errBody = await sendRes.json().catch(() => ({}));
+    const reason =
+      errBody?.error?.errors?.[0]?.reason ||
+      errBody?.error?.status ||
+      String(sendRes.status);
+    const msg = errBody?.error?.message || String(sendRes.status);
+    if (
+      sendRes.status === 429 ||
+      /rateLimitExceeded|userRateLimitExceeded|dailyLimitExceeded|RESOURCE_EXHAUSTED/i.test(
+        String(reason),
+      )
+    ) {
+      fail(
+        429,
+        "Gmail sending rate limit reached. Wait a moment and request another verification code.",
+      );
+    }
+    if (sendRes.status === 401) clearGmailSecretCache();
     fail(
       503,
-      "Gmail API could not send OTP (" +
-        (errBody?.error?.message || sendRes.status) +
-        ").",
+      "Gmail API could not deliver the verification code (" +
+        msg +
+        "). Retry shortly.",
     );
   }
 }
@@ -321,25 +441,13 @@ async function sendOtpViaSes({ email, code, sender }) {
         ReplyToAddresses: [sender],
         Destination: { ToAddresses: [email] },
         Message: {
-          Subject: { Data: "Your Club Treasury verification code: " + code },
+          Subject: { Data: "Your Club Treasury verification code" },
           Body: {
             Text: {
               Data:
-                "Your Club Treasury verification code is " +
+                "Your Club Treasury verification code is: " +
                 code +
-                ".\n\nThis one-time code expires in 10 minutes. If you did not request this login, you can ignore this email.",
-            },
-            Html: {
-              Data:
-                '<div style="font-family:system-ui,-apple-system,sans-serif;max-width:480px;margin:0 auto;padding:24px;border:1px solid #d5e2da;border-radius:12px;color:#12241c;">' +
-                '<p style="margin:0 0 8px;font-size:12px;letter-spacing:0.08em;color:#476356;text-transform:uppercase;">Club Treasury</p>' +
-                '<h2 style="margin:0 0 12px;font-size:20px;">Email verification code</h2>' +
-                '<p style="margin:0 0 16px;font-size:14px;line-height:1.5;">Enter this one-time 6-digit code to verify your email address:</p>' +
-                '<p style="margin:0 0 18px;font-size:28px;font-weight:700;letter-spacing:6px;font-family:monospace;color:#0d3426;">' +
-                code +
-                "</p>" +
-                '<p style="margin:0;font-size:12px;color:#476356;">This code expires in 10 minutes.</p>' +
-                "</div>",
+                "\n\nThis code is valid for 10 minutes. If you did not request this verification code, you can ignore this email.",
             },
           },
         },
@@ -366,38 +474,44 @@ async function sendOtpViaSes({ email, code, sender }) {
     throw err;
   }
 }
-const hasGmailApi = Boolean(
-  process.env.COMMUNITY_GMAIL_REFRESH_TOKEN &&
-    process.env.COMMUNITY_GMAIL_CLIENT_ID &&
-    process.env.COMMUNITY_GMAIL_CLIENT_SECRET &&
-    (process.env.COMMUNITY_SES_FROM || process.env.COMMUNITY_FOUNDER_EMAIL),
-);
+function createOtpSender({
+  provider = process.env.COMMUNITY_OTP_PROVIDER || "gmail",
+  secretId = process.env.COMMUNITY_GMAIL_SECRET_ID,
+  sesFrom = process.env.COMMUNITY_SES_FROM,
+  founderEmail = process.env.COMMUNITY_FOUNDER_EMAIL,
+  getSecret,
+  fetchImpl = fetch,
+  sesSender = sendOtpViaSes,
+} = {}) {
+  const mode = String(provider || "gmail").trim().toLowerCase();
+  if (mode === "gmail") {
+    return async (email, code, meta = {}) =>
+      sendOtpViaGmailApi({
+        email,
+        code,
+        expiresAt: meta.expiresAt,
+        expiresInMinutes: meta.expiresInMinutes,
+        secretId,
+        getSecret,
+        fetchImpl,
+      });
+  }
+  if (mode === "ses") {
+    const from = sesFrom || founderEmail;
+    if (!from) return undefined;
+    return async (email, code) => sesSender({ email, code, sender: from });
+  }
+  return async () => {
+    fail(503, "Unsupported OTP delivery provider configured: " + mode);
+  };
+}
 const communityHandler = createCommunity({
   db,
   TableName,
   otpSecret: process.env.COMMUNITY_OTP_SECRET,
   founderEmail: process.env.COMMUNITY_FOUNDER_EMAIL,
   autoVerifyFounder: Boolean(process.env.COMMUNITY_FOUNDER_EMAIL),
-  sendCode: hasGmailApi
-    ? async (email, code) =>
-        sendOtpViaGmailApi({
-          email,
-          code,
-          sender:
-            process.env.COMMUNITY_SES_FROM ||
-            process.env.COMMUNITY_FOUNDER_EMAIL,
-          clientId: process.env.COMMUNITY_GMAIL_CLIENT_ID,
-          clientSecret: process.env.COMMUNITY_GMAIL_CLIENT_SECRET,
-          refreshToken: process.env.COMMUNITY_GMAIL_REFRESH_TOKEN,
-        })
-    : process.env.COMMUNITY_SES_FROM
-      ? async (email, code) =>
-          sendOtpViaSes({
-            email,
-            code,
-            sender: process.env.COMMUNITY_SES_FROM,
-          })
-      : undefined,
+  sendCode: createOtpSender(),
 });
 const communityRoute = (e) =>
   /^(?:ANY|GET|POST) \/community\/\{proxy\+\}$/.test(e.routeKey || "");
@@ -928,3 +1042,9 @@ async function handle(e, context) {
 }
 exports.handler = (e) => handle(e);
 exports.communityRequest = communityRequest;
+exports.buildOtpMimeMessage = buildOtpMimeMessage;
+exports.loadGmailConfig = loadGmailConfig;
+exports.clearGmailSecretCache = clearGmailSecretCache;
+exports.sendOtpViaGmailApi = sendOtpViaGmailApi;
+exports.sendOtpViaSes = sendOtpViaSes;
+exports.createOtpSender = createOtpSender;

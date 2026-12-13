@@ -67,6 +67,11 @@ resource("Role", "AWS::IAM::Role", {
         Statement: [
           conditionalValue({
             Effect: "Allow",
+            Action: "secretsmanager:GetSecretValue",
+            Resource: ref("GmailOtpSecret"),
+          }),
+          conditionalValue({
+            Effect: "Allow",
             Action: "ses:SendEmail",
             Resource: "*",
             Condition: {
@@ -116,23 +121,8 @@ resource("Handler", "AWS::Lambda::Function", {
       COMMUNITY_OTP_SECRET: conditionalValue(ref("CommunityOtpSecret")),
       COMMUNITY_FOUNDER_EMAIL: conditionalValue(ref("CommunityFounderEmail")),
       COMMUNITY_SES_FROM: conditionalValue(ref("CommunitySender")),
-      COMMUNITY_GMAIL_CLIENT_ID: {
-        "Fn::If": ["GmailApiEnabled", ref("GoogleClientId"), ref("AWS::NoValue")],
-      },
-      COMMUNITY_GMAIL_CLIENT_SECRET: {
-        "Fn::If": [
-          "GmailApiEnabled",
-          ref("GoogleClientSecret"),
-          ref("AWS::NoValue"),
-        ],
-      },
-      COMMUNITY_GMAIL_REFRESH_TOKEN: {
-        "Fn::If": [
-          "GmailApiEnabled",
-          ref("GmailRefreshToken"),
-          ref("AWS::NoValue"),
-        ],
-      },
+      COMMUNITY_OTP_PROVIDER: conditionalValue(ref("CommunityOtpProvider")),
+      COMMUNITY_GMAIL_SECRET_ID: conditionalValue(ref("GmailOtpSecret")),
       TABLE_NAME: "club-treasury",
       BUCKET_NAME: "aws-glitch-receipts-7d3ff1b61cce",
     },
@@ -189,6 +179,14 @@ function communityResource(id, type, properties) {
   resource(id, type, properties);
   R[id].Condition = "CommunityEnabled";
 }
+communityResource("GmailOtpSecret", "AWS::SecretsManager::Secret", {
+  Name: "club-treasury-live/gmail-otp",
+  Description:
+    "Dedicated Gmail API OAuth credentials (client_id, client_secret, refresh_token, sender) for Club Treasury OTP emails",
+  SecretString: '{"configured":false}',
+});
+R.GmailOtpSecret.DeletionPolicy = "Retain";
+R.GmailOtpSecret.UpdateReplacePolicy = "Retain";
 communityResource(
   "CommunityProvider",
   "AWS::Cognito::UserPoolIdentityProvider",
@@ -267,6 +265,10 @@ outputs.CommunityDomain = {
     "https://${CommunityDomainPrefix}.auth.${AWS::Region}.amazoncognito.com",
   ),
 };
+outputs.GmailOtpSecretArn = {
+  Condition: "CommunityEnabled",
+  Value: ref("GmailOtpSecret"),
+};
 resource("Stage", "AWS::ApiGatewayV2::Stage", {
   ApiId: api,
   StageName: "$default",
@@ -305,16 +307,14 @@ writeFileSync(
       CommunitySender: { Type: "String", Default: "" },
       CommunityFounderEmail: { Type: "String", Default: "" },
       CommunityOtpSecret: { Type: "String", Default: "", NoEcho: true },
-      GmailRefreshToken: { Type: "String", Default: "", NoEcho: true },
+      CommunityOtpProvider: {
+        Type: "String",
+        Default: "gmail",
+        AllowedValues: ["gmail", "ses"],
+      },
     },
     Conditions: {
       CommunityEnabled: { "Fn::Equals": [ref("EnableCommunity"), "true"] },
-      GmailApiEnabled: {
-        "Fn::And": [
-          { "Fn::Equals": [ref("EnableCommunity"), "true"] },
-          { "Fn::Not": [{ "Fn::Equals": [ref("GmailRefreshToken"), ""] }] },
-        ],
-      },
     },
     Resources: R,
     Outputs: outputs,

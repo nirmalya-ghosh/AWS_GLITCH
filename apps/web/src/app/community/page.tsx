@@ -344,6 +344,23 @@ export default function Community() {
     };
     void run(restore);
   }, [run]);
+  const autoOtpRef = useRef("");
+  useEffect(() => {
+    if (!token || !profile || profile.verified || !profile.email) return;
+    const autoKey = "club-otp-auto:" + profile.sub + ":" + profile.email;
+    if (autoOtpRef.current === autoKey || sessionStorage.getItem(autoKey))
+      return;
+    autoOtpRef.current = autoKey;
+    sessionStorage.setItem(autoKey, "1");
+    void run(async () => {
+      await request(token, "send", {});
+      setMessage(
+        "Verification code sent automatically to " +
+          profile.email +
+          " (valid for 10 minutes).",
+      );
+    });
+  }, [token, profile, run]);
   useEffect(() => {
     if (token) void run(() => update(token));
   }, [token, run, update]);
@@ -431,6 +448,10 @@ export default function Community() {
   function logout() {
     sessionStorage.removeItem(keys.token);
     sessionStorage.removeItem(keys.login);
+    for (let i = sessionStorage.length - 1; i >= 0; i--) {
+      const k = sessionStorage.key(i);
+      if (k?.startsWith("club-otp-auto:")) sessionStorage.removeItem(k);
+    }
     location.assign(
       domain +
         "/logout?" +
@@ -639,14 +660,18 @@ export default function Community() {
           <section>
             <h2>Verify your email</h2>
             <p>
-              Request a one-time code for <b>{profile.email}</b>.
+              A 6-digit verification code (valid for 10 minutes) is sent
+              automatically when you sign in with Google to{" "}
+              <b>{profile.email}</b>.
             </p>
             <button
               disabled={busy}
               onClick={() =>
                 run(async () => {
                   await request(token, "send", {});
-                  setMessage("Check your inbox for the verification code.");
+                  setMessage(
+                    "Check your inbox for the verification code (valid for 10 minutes).",
+                  );
                 })
               }
             >

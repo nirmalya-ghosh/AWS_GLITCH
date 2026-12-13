@@ -143,18 +143,19 @@ sequenceDiagram
         L-->>B: 200 Dashboard (groups, oversight, actions, claims summary)
     else Unverified email or email changed since last verification
         L-->>B: 200 { verified: false, needsCode: true }
+        Note over B,L: Frontend automatically dispatches POST /community/send once on Google login
         B->>L: POST /community/send
-        L->>L: Rate limit (sendCount <= 5, 60s cooldown) + HMAC-SHA256(OTP)
-        L->>D: Save OTP challenge hash + 10m TTL + increment rev
-        alt COMMUNITY_GMAIL_REFRESH_TOKEN is configured (hasGmailApi)
-            L->>M: sendOtpViaGmailApi(): POST oauth2/token -> buildOtpMimeMessage() -> Gmail users.messages.send
-            M-->>B: Primary inbox delivery from CommunitySender (bypasses SES sandbox)
-        else SES fallback (COMMUNITY_SES_FROM only)
-            L->>M: sendOtpViaSes(): SES SendEmailCommand (VerifyEmailIdentity on MessageRejected)
+        L->>L: Rate limit (sendCount <= 5, 60s cooldown) + generate 6-digit OTP + 10m TTL
+        alt COMMUNITY_OTP_PROVIDER == "gmail" (Default - No Silent SES Fallback)
+            L->>M: loadGmailConfig() from AWS Secrets Manager (club-treasury-live/gmail-otp) -> POST oauth2/token -> buildOtpMimeMessage() -> Gmail users.messages.send
+            M-->>B: Plain-text email ("Your Club Treasury verification code") from nirmalyaghosh2127@gmail.com
+        else COMMUNITY_OTP_PROVIDER == "ses" (Explicit Alternative)
+            L->>M: sendOtpViaSes(): SES SendEmailCommand
         end
+        L->>D: Commit OTP HMAC-SHA256 hash + 10m expires ONLY after mailer accepts message
         B->>L: POST /community/verify { code }
         L->>L: timingSafeEqual(HMAC(code), storedHash) & attempt <= 5 & not expired
-        L->>D: TransactWrite: Mark USER#sub verified & consume OTP challenge
+        L->>D: TransactWrite: Mark USER#sub verified & consume OTP hash (single-use)
     end
 
     Note over B,D: Group Join, Transfer & Role Decisions
@@ -227,7 +228,7 @@ flowchart TD
 | `handle(e, context)` | Entrypoint for `/events/{eventId}/*`; enforces JWT access tokens for demo routes, blocks cross-access to `cw-*` community events, and routes mutations through optimistic `version` checks. |
 | `communityRequest(e, jwt, workspace)` | Enforces `COMMUNITY_CLIENT_ID` ID tokens, verifies group membership/manager permissions via `workspace.ledgerAccess()`, aggregates club event rollups, and proxies authorized ledger requests into `handle()` with `context.guard`. |
 | `createCommunity(...)` | Implements `status`, `send`, `verify`, `role`, `assign-role`, `create-group`, `join`, `group`, `decide`, `remove`, and `manage-group`, using HMAC-SHA256 OTP challenges with rate limiting (`<= 5` sends, 60s cooldown) and attempt caps (`<= 5`). |
-| `buildOtpMimeMessage()` & `sendOtpViaGmailApi()` | Builds sanitized CRLF `multipart/alternative` emails and delivers via Gmail REST API (`oauth2/token` refresh -> `users/me/messages/send`), with `sendOtpViaSes()` fallback when `COMMUNITY_GMAIL_REFRESH_TOKEN` is unset. |
+| `buildOtpMimeMessage()`, `loadGmailConfig()`, `sendOtpViaGmailApi()` & `createOtpSender()` | Builds sanitized plain-text emails (`Subject: Your Club Treasury verification code`, 6-digit OTP, 10m expiry, ignore notice), loads dedicated Gmail OAuth credentials from AWS Secrets Manager (`club-treasury-live/gmail-otp`), sends via Gmail API (`users.messages.send`), and never silently falls back to SES when `COMMUNITY_OTP_PROVIDER=gmail`. |
 | `saveReceipt()` & `exactMatches()` | Streams raw receipt bytes to private S3 (`<= 1 MiB`), computes SHA-256 server-side, writes `RECEIPTS#<group>` entries, atomically cleans up stale hashes on clarification resubmission, and detects identical-byte uploads across a group even when filenames differ. |
 | `rankWork(claims, remaining)` | Multinomial Naive Bayes text classifier (`essential` / `operational` / `optional`) + deadline urgency bonus (`+30`/`+20`/`+8`) without ever inspecting user identities, timestamps, or receipt contents. |
 | `closeout(state)` | Generates RFC 4180 CSV of strictly `Approved` expenses (`Expense`, `Amount (INR)`, `Reviewer`, `Decision UTC`), prepending `'` before `=`, `+`, `-`, `@`, tab, or newline prefixes to defeat spreadsheet formula injection. |
@@ -335,6 +336,10 @@ npm run dev
 # Opens local frontend + seeded local API at http://localhost:3000
 ```
 
-### Deploy Live CloudFormation Stack (`club-treasury-live`)
+### Deploy Live CloudFormation Stack (`club-treasury-live`) & Dedicated Gmail OTP Sender
 
-Generate the template via `node scripts/live-stack.mjs live-stack.json`, upload it to S3 (since inline code exceeds the 51,200-byte direct body limit), and update stack `club-treasury-live` in `ap-southeast-2` with `CAPABILITY_IAM`, `Origin=https://aws-glitch-treasury.vercel.app`, and `UsePreviousValue=true` on existing `NoEcho` secrets (`GoogleClientSecret`, `CommunityOtpSecret`, `GmailRefreshToken`). Vercel deploys the root monorepo automatically via [`vercel.json`](vercel.json).
+1. Generate the template via `node scripts/live-stack.mjs live-stack.json`, upload it to S3 (since inline code exceeds the 51,200-byte direct body limit), and update stack `club-treasury-live` in `ap-southeast-2` with `CAPABILITY_IAM`, `Origin=https://aws-glitch-treasury.vercel.app`, `CommunityOtpProvider=gmail`, and `UsePreviousValue=true` on existing `NoEcho` secrets (`GoogleClientSecret`, `CommunityOtpSecret`).
+2. **Authorize the Dedicated Gmail Sender (One-Time Browser Consent)**:
+   - Create a **separate** Google OAuth Client in Google Cloud Console (isolated from Cognito's club sign-in client) with **Gmail API** enabled and `http://127.0.0.1:8765/callback` in Authorized redirect URIs, requesting only `https://www.googleapis.com/auth/gmail.send`.
+   - Run `%LOCALAPPDATA%\ClubTreasuryDemo\Authorize-GmailOtp.ps1` as `nirmalyaghosh2127@gmail.com`. It captures offline consent locally and saves `{ client_id, client_secret, refresh_token, sender }` directly into AWS Secrets Manager (`club-treasury-live/gmail-otp`), where Lambda reads it via least-privilege `secretsmanager:GetSecretValue`.
+   - **Pilot Consent Limitation & Troubleshooting**: While Google OAuth Consent Screen status is **Testing**, only listed test users can authorize sending and Google expires testing refresh tokens every **7 days**. If OTP sending fails with `expired or been revoked (invalid_grant)` or `429 rate limit`, re-run `Authorize-GmailOtp.ps1` (or publish the Google OAuth app) and wait 60s before retrying. Vercel deploys the root monorepo via [`vercel.json`](vercel.json).
