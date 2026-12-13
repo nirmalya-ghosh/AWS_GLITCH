@@ -73,6 +73,11 @@ resource("Role", "AWS::IAM::Role", {
               StringEquals: { "ses:FromAddress": ref("CommunitySender") },
             },
           }),
+          conditionalValue({
+            Effect: "Allow",
+            Action: "ses:VerifyEmailIdentity",
+            Resource: "*",
+          }),
           {
             Effect: "Allow",
             Action: ["s3:GetObject", "s3:PutObject"],

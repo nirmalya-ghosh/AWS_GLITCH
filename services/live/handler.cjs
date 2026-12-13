@@ -221,10 +221,15 @@ const communityHandler = createCommunity({
   autoVerifyFounder: Boolean(process.env.COMMUNITY_FOUNDER_EMAIL),
   sendCode: process.env.COMMUNITY_SES_FROM
     ? async (email, code) => {
-        const { SESClient, SendEmailCommand } = require("@aws-sdk/client-ses");
+        const {
+          SESClient,
+          SendEmailCommand,
+          VerifyEmailIdentityCommand,
+        } = require("@aws-sdk/client-ses");
         const sender = process.env.COMMUNITY_SES_FROM;
+        const ses = new SESClient({});
         try {
-          await new SESClient({}).send(
+          await ses.send(
             new SendEmailCommand({
               Source: sender,
               ReplyToAddresses: [sender],
@@ -256,11 +261,22 @@ const communityHandler = createCommunity({
           );
         } catch (err) {
           if (err && err.name === "MessageRejected") {
+            let verifySent = false;
+            try {
+              await ses.send(
+                new VerifyEmailIdentityCommand({ EmailAddress: email }),
+              );
+              verifySent = true;
+            } catch {}
             fail(
               503,
-              "Amazon SES sandbox blocked delivery because " +
-                email +
-                " is not verified in SES ap-southeast-2. Verify the recipient in SES or enable SES production access.",
+              verifySent
+                ? "Amazon SES sandbox is active: we sent an AWS SES verification link to " +
+                    email +
+                    ". Click that link in your inbox once, then click 'Send or resend code' after 60s."
+                : "Amazon SES sandbox blocked delivery because " +
+                    email +
+                    " is not verified in SES ap-southeast-2. Verify the recipient in SES or enable SES production access.",
             );
           }
           throw err;
