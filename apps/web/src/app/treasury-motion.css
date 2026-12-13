@@ -2101,6 +2101,12 @@ iframe.desk-receipt {
   max-width: 820px;
 }
 
+.notif-modal-dialog .notif-lead {
+  max-width: 66ch;
+  margin-bottom: 20px;
+  font-size: 14px;
+}
+
 .notif-head-actions {
   display: flex;
   align-items: center;
@@ -2143,12 +2149,50 @@ iframe.desk-receipt {
 .notif-list {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 22px;
   margin-bottom: 18px;
 }
 
+.notif-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 10px;
+}
+
+.notif-section-head h3 {
+  margin: 0 0 2px;
+  color: #f0fdf7;
+  font-size: 15px;
+  font-weight: 800;
+}
+
+.notif-section-head p {
+  margin: 0;
+  color: #91b9a9;
+  font-size: 12px;
+}
+
+.notif-section-count {
+  display: grid;
+  place-items: center;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 7px;
+  border-radius: 9px;
+  background: rgba(110, 231, 183, 0.12);
+  color: #d1fae5;
+  font: 700 12px var(--font-mono), monospace;
+}
+
+.notif-section-items {
+  display: grid;
+  gap: 10px;
+}
+
 .notif-item {
-  padding: 16px 18px;
+  padding: 18px 20px;
   border-radius: 15px;
   background: rgba(6, 22, 18, 0.92);
   border: 1px solid rgba(110, 231, 183, 0.24);
@@ -2229,7 +2273,7 @@ iframe.desk-receipt {
 }
 
 .notif-item h3 {
-  margin: 0 0 6px;
+  margin: 0 0 7px;
   font-size: 16.5px;
   font-weight: 750;
   color: #f0fdf7;
@@ -2280,7 +2324,9 @@ iframe.desk-receipt {
 }
 
 .notif-actions {
-  margin: 4px 0 0;
+  margin: 14px 0 0;
+  padding-top: 12px;
+  border-top: 1px solid rgba(110, 231, 183, 0.14);
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -2299,6 +2345,33 @@ iframe.desk-receipt {
   font-size: 13px;
   font-weight: 700;
   transition: transform 0.16s ease, filter 0.18s ease, background-color 0.18s ease, border-color 0.18s ease;
+}
+
+.notif-modal-dialog .notif-actions .notif-btn {
+  padding: 9px 14px;
+  min-height: 38px;
+  font-size: 13px;
+  line-height: 1.2;
+  box-shadow: none;
+}
+
+.notif-modal-dialog .notif-actions .notif-btn-primary {
+  background: #10b981;
+  border-color: #34d399;
+  color: #032019;
+  box-shadow: 0 4px 14px rgba(16, 185, 129, 0.16);
+}
+
+.notif-modal-dialog .notif-actions .notif-btn-secondary {
+  background: rgba(9, 31, 24, 0.9);
+  border-color: rgba(110, 231, 183, 0.34);
+  color: #d1fae5;
+}
+
+.notif-modal-dialog .notif-actions .notif-btn-danger {
+  background: rgba(153, 27, 27, 0.58);
+  border-color: rgba(248, 113, 113, 0.5);
+  color: #fef2f2;
 }
 
 .notif-btn:hover:not(:disabled) {

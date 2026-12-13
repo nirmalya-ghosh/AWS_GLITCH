@@ -116,6 +116,28 @@ export function ActionNotificationsPopup({
       return item.severity === "info" || item.severity === "success";
     return item.severity === filter;
   });
+  const sections = [
+    {
+      key: "urgent",
+      heading: "Needs attention now",
+      description: "Budget risks and time-sensitive claims",
+      entries: visibleItems.filter((item) => item.severity === "urgent"),
+    },
+    {
+      key: "action",
+      heading: "Awaiting a decision",
+      description: "Requests and claims ready for review",
+      entries: visibleItems.filter((item) => item.severity === "action"),
+    },
+    {
+      key: "updates",
+      heading: "Recent updates",
+      description: "Completed actions and account changes",
+      entries: visibleItems.filter(
+        (item) => item.severity === "info" || item.severity === "success",
+      ),
+    },
+  ].filter((section) => section.entries.length > 0);
   const activeFilterCount = [counts.urgent, counts.action, counts.updates].filter(
     (c) => c > 0,
   ).length;
@@ -207,7 +229,7 @@ export function ActionNotificationsPopup({
           </div>
         </div>
 
-        <p className="how-modal-lead">{subtitle}</p>
+        <p className="how-modal-lead notif-lead">{subtitle}</p>
 
         {activeFilterCount > 1 && (
           <div className="notif-filter-bar" role="tablist" aria-label="Filter notifications">
@@ -260,7 +282,17 @@ export function ActionNotificationsPopup({
           </div>
         ) : (
           <div className="notif-list">
-            {visibleItems.map((item) => (
+            {sections.map((section) => (
+              <section className="notif-section" key={section.key} aria-label={section.heading}>
+                <div className="notif-section-head">
+                  <div>
+                    <h3>{section.heading}</h3>
+                    <p>{section.description}</p>
+                  </div>
+                  <span className="notif-section-count">{section.entries.length}</span>
+                </div>
+                <div className="notif-section-items">
+            {section.entries.map((item) => (
               <article key={item.id} className={`notif-item is-${item.severity}`}>
                 <div className="notif-item-top">
                   <div className="notif-item-badges">
@@ -275,8 +307,8 @@ export function ActionNotificationsPopup({
                     ))}
                   </div>
                   {item.timestamp && (
-                    <time className="notif-time">
-                      {new Date(item.timestamp).toLocaleString()}
+                    <time className="notif-time" dateTime={item.timestamp}>
+                      {new Date(item.timestamp).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}
                     </time>
                   )}
                 </div>
@@ -341,6 +373,9 @@ export function ActionNotificationsPopup({
                   })}
                 </div>
               </article>
+            ))}
+                </div>
+              </section>
             ))}
           </div>
         )}

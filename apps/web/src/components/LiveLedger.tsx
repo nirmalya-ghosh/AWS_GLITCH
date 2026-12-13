@@ -822,7 +822,7 @@ export default function LiveLedger() {
               ]
             : []),
           {
-            label: `Open ${top.group.name}`,
+            label: "View group",
             variant: riskClaim ? ("secondary" as const) : ("primary" as const),
             onClick: () => {
               setNotifOpen(false);
@@ -3867,7 +3867,7 @@ export default function LiveLedger() {
             ? `${currentAccount.role} · Notifications & Actions`
             : "Notifications"
         }
-        subtitle="Act directly on pending Sub-Treasurer applications, group joins, claim approvals/clarifications/rejections, and alerts without leaving this popup."
+        subtitle="Review budget risks, pending requests and claims. Open the relevant workspace or take action here."
         items={notifications}
         onRefresh={() => {
           setSandbox(loadSandboxState());
