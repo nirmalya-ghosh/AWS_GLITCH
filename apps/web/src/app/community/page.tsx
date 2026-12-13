@@ -256,8 +256,14 @@ export default function Community() {
       const query = new URLSearchParams(location.search),
         code = query.get("code");
       if (query.has("error")) {
+        const detail =
+          query.get("error_description") || query.get("error") || "";
         history.replaceState(null, "", callback());
-        throw Error("Google sign-in was not completed. Try again.");
+        throw Error(
+          detail
+            ? "Google sign-in was not completed: " + detail
+            : "Google sign-in was not completed. Try again.",
+        );
       }
       if (!code) {
         setToken(sessionStorage.getItem(keys.token) || "");
