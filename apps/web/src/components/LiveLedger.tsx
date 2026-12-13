@@ -843,11 +843,12 @@ export default function LiveLedger() {
           title: `${acc.displayName} (${acc.email}) requested Sub-Treasurer role`,
           detail: `${acc.department} · ${acc.roleReason || "Requested group management access."}`,
           metaChips: ["Role promotion"],
-          noteLabel: "Approval or decline note",
-          notePlaceholder: "Approved for Cultural Events lead (optional)",
+          noteLabel: "Note for applicant (required to decline)",
+          notePlaceholder: "Explain the decision to the applicant",
           actions: [
             {
               label: "Approve as Sub-Treasurer",
+              confirm: true,
               onClick: (noteVal) =>
                 approveOrRejectRole(
                   acc.sub,
@@ -858,6 +859,8 @@ export default function LiveLedger() {
             {
               label: "Decline",
               variant: "danger",
+              confirm: true,
+              requireNote: true,
               onClick: (noteVal) =>
                 approveOrRejectRole(
                   acc.sub,
@@ -881,17 +884,20 @@ export default function LiveLedger() {
         detail: `Submitted ${ageLabel(req.timestamp)}. Approve to unlock group events and expense claims.`,
         timestamp: req.timestamp,
         metaChips: [grp.name],
-        noteLabel: "Note for member",
-        notePlaceholder: "Welcome to the group (optional)",
+        noteLabel: "Note for member (required to decline)",
+        notePlaceholder: "Explain the decision to the member",
         actions: [
           {
-            label: "Approve join",
+            label: req.sourceGroupId ? "Approve transfer" : "Approve join",
+            confirm: true,
             onClick: (noteVal) =>
               decideJoinRequest(grp.id, req.sub, "Approved", noteVal || ""),
           },
           {
-            label: "Reject",
+            label: "Decline request",
             variant: "danger",
+            confirm: true,
+            requireNote: true,
             onClick: (noteVal) =>
               decideJoinRequest(grp.id, req.sub, "Rejected", noteVal || ""),
           },
@@ -926,6 +932,14 @@ export default function LiveLedger() {
         detail: `${evt.name} · Requested ${money(c.amountPaise)} · ${money(evt.remainingPaise)} remaining.${hasDup ? " Exact SHA-256 file match flagged — inspect in Review Desk." : ""}`,
         timestamp: c.createdAt,
         metaChips: [money(c.amountPaise), ageLabel(c.createdAt)],
+        guidance: c.status !== "Pending" || grp.archived ? undefined
+          : c.amountPaise > evt.remainingPaise
+            ? "Approval is blocked because this claim exceeds the available budget."
+            : hasDup
+              ? "Open the Review Desk to inspect the exact receipt match before approving."
+              : !preview?.eligible
+                ? "Open the Review Desk to see which claim has funding priority."
+                : undefined,
         noteLabel: "Decision reason (required to clarify or reject)",
         notePlaceholder:
           c.status === "Pending"
@@ -939,6 +953,7 @@ export default function LiveLedger() {
             ? [
                 {
                   label: "Approve funding",
+                  confirm: true,
                   onClick: (noteVal?: string) =>
                     decideClaimAction(
                       c.id,
@@ -954,13 +969,15 @@ export default function LiveLedger() {
                 {
                   label: "Request clarification",
                   variant: "secondary" as const,
+                  confirm: true,
                   requireNote: true,
                   onClick: (noteVal?: string) =>
                     decideClaimAction(c.id, "clarify", noteVal || ""),
                 },
                 {
-                  label: "Reject",
+                  label: "Reject claim",
                   variant: "danger" as const,
+                  confirm: true,
                   requireNote: true,
                   onClick: (noteVal?: string) =>
                     decideClaimAction(c.id, "reject", noteVal || ""),

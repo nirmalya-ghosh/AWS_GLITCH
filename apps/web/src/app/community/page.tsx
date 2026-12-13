@@ -806,6 +806,17 @@ export default function Community() {
       setMessage("Workspace updated.");
     });
   }
+  async function saveNotificationDecision(path: string, body: object) {
+    await request(token, path, body);
+    await refreshAfterNotificationDecision();
+  }
+  async function refreshAfterNotificationDecision() {
+    try {
+      await update(token);
+    } catch {
+      setMessage("Decision saved. Use Refresh in Notifications to update the queue.");
+    }
+  }
   async function loadDesk(target: string, id: string) {
     const data = await request<ReviewDesk>(
       token,
@@ -962,6 +973,11 @@ export default function Community() {
     }
     const baseTarget = "groups/" + targetGroupId + "/events/" + targetEventId;
     const latest = await request<Ledger>(token, baseTarget);
+    const claim = latest.claims.find((entry) => entry.id === targetClaimId);
+    if (action === "approve" && claim && claim.amountPaise > latest.budget.remainingPaise) {
+      if (groupId === targetGroupId && eventId === targetEventId) setLedger(latest);
+      throw new Error(`Approval blocked. This claim needs ${money(claim.amountPaise)}, and the event has ${money(latest.budget.remainingPaise)} available.`);
+    }
     const updated = await request<Ledger>(
       token,
       baseTarget + "/claims/" + targetClaimId + "/" + action,
@@ -970,14 +986,16 @@ export default function Community() {
         reason: cleanReason,
       },
     );
-    if (eventId === targetEventId) setLedger(updated);
-    if (desk?.claim.id === targetClaimId) await loadDesk(baseTarget, targetClaimId);
-    await update(token);
+    if (groupId === targetGroupId && eventId === targetEventId) setLedger(updated);
+    if (desk?.claim.id === targetClaimId) {
+      void loadDesk(baseTarget, targetClaimId).catch(() => setDesk(undefined));
+    }
     setMessage(
       action === "reply"
         ? "Clarification response sent."
         : `Claim ${action === "approve" ? "approved" : action === "reject" ? "rejected" : "updated"}.`,
     );
+    await refreshAfterNotificationDecision();
   }
   const communityNotifications: ActionNotificationItem[] = (() => {
     if (!profile?.role) return [];
@@ -1029,12 +1047,14 @@ export default function Community() {
         detail:
           (account.department ? account.department + " · " : "") +
           (account.roleReason || "Requested Sub-Treasurer privileges."),
-        notePlaceholder: "Approval or decline note for applicant",
+        noteLabel: "Note for applicant (required to decline)",
+        notePlaceholder: "Explain the decision to the applicant",
         actions: [
           {
             label: "Approve as Sub-Treasurer",
+            confirm: true,
             onClick: (noteVal) =>
-              mutate("assign-role", {
+              saveNotificationDecision("assign-role", {
                 sub: account.sub,
                 role: "Sub-Treasurer",
                 reason: noteVal?.trim() || "Approved via Notifications center",
@@ -1043,8 +1063,10 @@ export default function Community() {
           {
             label: "Decline",
             variant: "danger",
+            requireNote: true,
+            confirm: true,
             onClick: (noteVal) =>
-              mutate("assign-role", {
+              saveNotificationDecision("assign-role", {
                 sub: account.sub,
                 role: "Member",
                 reason: noteVal?.trim() || "Kept as Member",
@@ -1063,7 +1085,7 @@ export default function Community() {
     }
     for (const req of pendingMemberships) {
       const targetGroup = profile.groups?.find((g) => g.id === req.group);
-      if (!targetGroup?.manager && !main) continue;
+      if ((!targetGroup?.manager && !main) || targetGroup?.archived) continue;
       const groupName = targetGroup?.name || "Group";
       items.push({
         id: "join-" + req.SK,
@@ -1072,12 +1094,14 @@ export default function Community() {
         title: `${req.email} requested ${req.source ? "transfer to" : "to join"} ${groupName}`,
         detail: `${ageLabel(req.timestamp)}. Approve to grant member access or decline with a note.`,
         timestamp: req.timestamp,
-        notePlaceholder: "Optional note sent to member",
+        noteLabel: "Note for member (required to decline)",
+        notePlaceholder: "Explain the decision to the member",
         actions: [
           {
-            label: "Approve join",
+            label: req.source ? "Approve transfer" : "Approve join",
+            confirm: true,
             onClick: (noteVal) =>
-              mutate("decide", {
+              saveNotificationDecision("decide", {
                 group: req.group,
                 sub: req.sub,
                 status: "Approved",
@@ -1085,10 +1109,12 @@ export default function Community() {
               }),
           },
           {
-            label: "Reject",
+            label: "Decline request",
             variant: "danger",
+            requireNote: true,
+            confirm: true,
             onClick: (noteVal) =>
-              mutate("decide", {
+              saveNotificationDecision("decide", {
                 group: req.group,
                 sub: req.sub,
                 status: "Rejected",
@@ -1110,6 +1136,11 @@ export default function Community() {
     for (const item of unresolved) {
       if (!item.group.manager && !main) continue;
       const isPending = item.claim.status === "Pending";
+      const selectedClaim = groupId === item.group.id && eventId === item.event.id
+        ? ledger?.claims.find((claim) => claim.id === item.claim.id)
+        : undefined;
+      const exceedsBudget = selectedClaim !== undefined &&
+        selectedClaim.amountPaise > (ledger?.budget.remainingPaise ?? item.event.remainingPaise);
       items.push({
         id: "claim-" + item.claim.id + "-" + item.claim.status,
         severity: isPending ? "action" : "info",
@@ -1119,6 +1150,9 @@ export default function Community() {
             : "Pending claim review",
         title: `${item.claim.title} · ${item.group.name}`,
         detail: `Event: ${item.event.name} · ${item.claim.status} · ${money(item.event.remainingPaise)} remaining in event.`,
+        guidance: isPending && exceedsBudget
+          ? "Approval is blocked because this claim exceeds the available budget."
+          : undefined,
         timestamp: item.claim.createdAt,
         metaChips: [ageLabel(item.claim.createdAt)],
         noteLabel: "Decision reason (required to clarify or reject)",
@@ -1131,6 +1165,8 @@ export default function Community() {
             ? [
                 {
                   label: "Approve funding",
+                  confirm: true,
+                  disabled: exceedsBudget,
                   onClick: (noteVal?: string) =>
                     decideClaimFromNotification(
                       item.group.id,
@@ -1143,6 +1179,7 @@ export default function Community() {
                 {
                   label: "Request clarification",
                   variant: "secondary" as const,
+                  confirm: true,
                   requireNote: true,
                   onClick: (noteVal?: string) =>
                     decideClaimFromNotification(
@@ -1154,8 +1191,9 @@ export default function Community() {
                     ),
                 },
                 {
-                  label: "Reject",
+                  label: "Reject claim",
                   variant: "danger" as const,
+                  confirm: true,
                   requireNote: true,
                   onClick: (noteVal?: string) =>
                     decideClaimFromNotification(
@@ -1170,7 +1208,7 @@ export default function Community() {
             : []),
           {
             label: "Open Review Desk",
-            variant: isPending && !item.group.archived ? "secondary" : "primary",
+            variant: isPending && !item.group.archived && !exceedsBudget ? "secondary" : "primary",
             onClick: () => {
               setNotifOpen(false);
               openDesk(item.group.id, item.event.id, item.claim.id);

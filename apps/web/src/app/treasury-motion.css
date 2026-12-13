@@ -2361,6 +2361,34 @@ iframe.desk-receipt {
   gap: 8px;
 }
 
+.notif-confirm {
+  padding: 12px;
+  margin-top: 12px;
+  border: 1px solid rgba(110, 231, 183, 0.28);
+  border-radius: 10px;
+  background: rgba(16, 185, 129, 0.08);
+}
+
+.notif-confirm .notif-actions {
+  border: 0;
+  padding-top: 0;
+  margin-top: 8px;
+}
+
+.notif-item .notif-guidance,
+.notif-feedback {
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: rgba(251, 191, 36, 0.10);
+  color: #fde68a;
+}
+
+.notif-feedback {
+  margin: 0 0 12px;
+  background: rgba(16, 185, 129, 0.14);
+  color: #a7f3d0;
+}
+
 .notif-btn {
   display: inline-flex;
   align-items: center;

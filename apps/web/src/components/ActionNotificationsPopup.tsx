@@ -16,6 +16,7 @@ export type NotificationAction = {
   variant?: "primary" | "secondary" | "danger";
   disabled?: boolean;
   requireNote?: boolean;
+  confirm?: boolean;
   onClick: (noteValue?: string) => void | Promise<void>;
 };
 
@@ -25,6 +26,7 @@ export type ActionNotificationItem = {
   badge: string;
   title: string;
   detail: string;
+  guidance?: string;
   timestamp?: string;
   metaChips?: string[];
   noteLabel?: string;
@@ -55,13 +57,34 @@ export function ActionNotificationsPopup({
 }: ActionNotificationsPopupProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const closeBtnRef = useRef<HTMLButtonElement>(null);
+  const confirmBtnRef = useRef<HTMLButtonElement>(null);
+  const closeRef = useRef(onClose);
   const inputRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [itemErrors, setItemErrors] = useState<Record<string, string>>({});
   const [activeActionKey, setActiveActionKey] = useState("");
+  const [confirmation, setConfirmation] = useState<{ itemId: string; label: string }>();
+  const [feedback, setFeedback] = useState("");
   const [filter, setFilter] = useState<"all" | "action" | "urgent" | "updates">(
     "all",
   );
+
+  useEffect(() => {
+    closeRef.current = onClose;
+  }, [onClose]);
+
+  useEffect(() => {
+    if (confirmation) confirmBtnRef.current?.focus();
+  }, [confirmation]);
+
+  useEffect(() => {
+    if (open) return;
+    setConfirmation(undefined);
+    setFeedback("");
+    setNotes({});
+    setItemErrors({});
+    setFilter("all");
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -73,7 +96,7 @@ export function ActionNotificationsPopup({
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === "Escape") {
         e.preventDefault();
-        onClose();
+        closeRef.current();
         return;
       }
       if (e.key !== "Tab" || !dialogRef.current) return;
@@ -98,7 +121,7 @@ export function ActionNotificationsPopup({
       window.removeEventListener("keydown", onKeyDown, true);
       prevActive?.focus?.();
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 
@@ -149,7 +172,7 @@ export function ActionNotificationsPopup({
     return <Sparkles size={14} aria-hidden="true" />;
   };
 
-  async function triggerAction(item: ActionNotificationItem, act: NotificationAction) {
+  async function triggerAction(item: ActionNotificationItem, act: NotificationAction, confirmed = false) {
     const trimmed = (notes[item.id] ?? "").trim();
     if (act.requireNote && !trimmed) {
       setItemErrors((prev) => ({
@@ -165,11 +188,21 @@ export function ActionNotificationsPopup({
       delete copy[item.id];
       return copy;
     });
+    if (act.confirm && !confirmed) {
+      setConfirmation({ itemId: item.id, label: act.label });
+      return;
+    }
+    setFeedback("");
     const key = `${item.id}::${act.label}`;
     setActiveActionKey(key);
     try {
       await act.onClick(trimmed);
+      if (act.confirm) {
+        setFeedback(`Decision saved for ${item.title}.`);
+        setConfirmation(undefined);
+      }
     } catch (err) {
+      setConfirmation(undefined);
       setItemErrors((prev) => ({
         ...prev,
         [item.id]: (err as Error).message || "Unable to complete action.",
@@ -230,6 +263,7 @@ export function ActionNotificationsPopup({
         </div>
 
         <p className="how-modal-lead notif-lead">{subtitle}</p>
+        <div role="status">{feedback && <p className="notif-feedback">{feedback}</p>}</div>
 
         {activeFilterCount > 1 && (
           <div className="notif-filter-bar" role="tablist" aria-label="Filter notifications">
@@ -314,6 +348,7 @@ export function ActionNotificationsPopup({
                 </div>
                 <h3>{item.title}</h3>
                 <p>{item.detail}</p>
+                {item.guidance && <p className="notif-guidance">{item.guidance}</p>}
                 {item.notePlaceholder && (
                   <label className="notif-note-label">
                     {item.noteLabel || "Decision note / remark"}
@@ -348,6 +383,27 @@ export function ActionNotificationsPopup({
                     {itemErrors[item.id]}
                   </p>
                 )}
+                {confirmation?.itemId === item.id && (() => {
+                  const action = item.actions.find((entry) => entry.label === confirmation.label);
+                  if (!action || action.disabled) return null;
+                  return (
+                    <div className="notif-confirm" aria-label="Confirm decision" role="group">
+                      <strong>Confirm: {action.label}</strong>
+                      <div className="notif-actions">
+                        <button ref={confirmBtnRef} type="button"
+                          className={`notif-btn notif-btn-${action.variant === "danger" ? "danger" : "primary"}`}
+                          disabled={busy || Boolean(activeActionKey)}
+                          onClick={() => void triggerAction(item, action, true)}>
+                          {activeActionKey ? "Saving…" : "Confirm decision"}
+                        </button>
+                        <button type="button" className="notif-btn notif-btn-secondary" disabled={Boolean(activeActionKey)}
+                          onClick={() => { setConfirmation(undefined); closeBtnRef.current?.focus(); }}>
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
                 <div className="notif-actions">
                   {item.actions.map((act) => {
                     const key = `${item.id}::${act.label}`;
@@ -356,7 +412,7 @@ export function ActionNotificationsPopup({
                       <button
                         key={act.label}
                         type="button"
-                        disabled={busy || Boolean(activeActionKey) || act.disabled}
+                        disabled={busy || Boolean(activeActionKey) || act.disabled || confirmation?.itemId === item.id}
                         className={
                           "notif-btn " +
                           (act.variant === "danger"
