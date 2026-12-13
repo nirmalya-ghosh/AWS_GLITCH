@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import './globals.css';
+import './treasury-motion.css';
 
 export const metadata: Metadata = {
   title: 'Club Treasury — Campus Financial Command Center',

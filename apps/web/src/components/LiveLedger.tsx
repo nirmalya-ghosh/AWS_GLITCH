@@ -224,6 +224,7 @@ export default function LiveLedger() {
   }
   return (
     <main className="live">
+      <div className="treasury-atmosphere" aria-hidden="true"><span /><span /></div>
       <header className="mast">
         <div className="wordmark">
           <i>
@@ -238,7 +239,7 @@ export default function LiveLedger() {
       {!event ? (
         <p role="status">Opening workspace…</p>
       ) : preview ? (
-        <section>
+        <section className="treasury-demo">
           <small>PUBLIC JUDGE DEMO · LOCAL SIMULATION</small>
           <h1>Reimbursement ledger</h1>
           <p>
@@ -252,15 +253,18 @@ export default function LiveLedger() {
             </article>
             <article>
               <small>Remaining</small>
-              <strong>{money(winner ? 100000 : 300000)}</strong>
+              <strong key={winner || "starting"} className="treasury-value">{money(winner ? 100000 : 300000)}</strong>
+              <div role="meter" aria-label="Budget remaining" aria-valuemin={0} aria-valuemax={3000} aria-valuenow={winner ? 1000 : 3000} className="treasury-meter">
+                <span className={winner ? "spent" : ""} />
+              </div>
             </article>
           </div>
           {["Mandatory safety permit", "Decorative banners"].map((title) => (
-            <article className="entry" key={title}>
+            <article className={winner === title ? "entry is-approved" : "entry"} key={title}>
               <div>
                 <b>{title}</b>
                 <p>
-                  {money(200000)} · {winner === title ? "Approved" : "Pending"}
+                  {money(200000)} · <span className={winner === title ? "approved" : "pending"}>{winner === title ? "Approved" : "Pending"}</span>
                 </p>
               </div>
               <button
@@ -314,16 +318,32 @@ export default function LiveLedger() {
               Submit event expenses, review receipts and see what remains in the
               budget.
             </p>
-            <div className="paperStack" aria-hidden="true">
-              <div className="slip">
-                <div className="slipHead">
-                  <ReceiptText size={24} />
-                  <strong>Expense review</strong>
-                </div>
-                <div className="rule" />
-                <div className="rule short" />
-                <div className="slipFoot">
-                  <CheckCheck size={19} /> Approval ledger
+            <div
+              className="treasury-scene"
+              aria-hidden="true"
+              onPointerMove={(e) => {
+                if (e.pointerType !== "mouse" || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+                const box = e.currentTarget.getBoundingClientRect();
+                e.currentTarget.style.setProperty("--pitch", `${(0.5 - (e.clientY - box.top) / box.height) * 18}deg`);
+                e.currentTarget.style.setProperty("--yaw", `${((e.clientX - box.left) / box.width - 0.5) * 24}deg`);
+              }}
+              onPointerLeave={(e) => {
+                e.currentTarget.style.removeProperty("--pitch");
+                e.currentTarget.style.removeProperty("--yaw");
+              }}
+            >
+              <div className="treasury-grid" />
+              <div className="treasury-orbit" />
+              <div className="treasury-hover">
+                <div className="treasury-sculpture">
+                  <div className="treasury-plate treasury-plate-back" />
+                  <div className="treasury-plate treasury-plate-middle" />
+                  <div className="treasury-plate treasury-plate-front">
+                    <div className="treasury-receipt-icon"><ReceiptText size={24} /></div>
+                    <strong>Expense review</strong>
+                    <div className="treasury-bars"><i /><i /><i /><i /><i /></div>
+                  </div>
+                  <div className="treasury-stamp"><CheckCheck size={22} /></div>
                 </div>
               </div>
             </div>

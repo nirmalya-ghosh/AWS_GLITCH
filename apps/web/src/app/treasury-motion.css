@@ -1,0 +1,115 @@
+﻿/* Decorative layers stay outside the focus order and behind the workspace. */
+body:has(.live) { background: #eaf1ed; }
+.live { position: relative; isolation: isolate; }
+.treasury-atmosphere {
+  position: fixed; inset: 0; z-index: -1; overflow: hidden; pointer-events: none;
+  background:
+    radial-gradient(ellipse at top right, #f8f0d9 0%, transparent 45%),
+    radial-gradient(ellipse at bottom left, #a9d6c3 0%, transparent 52%),
+    linear-gradient(140deg, #dbeae6, #eff5ed 60%, #e2eee9);
+}
+.treasury-atmosphere::after {
+  content: ""; position: absolute; inset: 0;
+  background-image: radial-gradient(#325d4b33 0.8px, transparent 0.8px);
+  background-size: 19px 19px; mask-image: linear-gradient(115deg, #000, transparent 65%, #000);
+}
+.treasury-atmosphere span {
+  position: absolute; width: 60vmax; height: 45vmax; border-radius: 50%;
+  background: radial-gradient(ellipse, #75c5a64d, transparent 66%);
+  animation: treasury-drift 16s ease-in-out infinite alternate;
+}
+.treasury-atmosphere span:first-child { left: -21vmax; top: -17vmax; }
+.treasury-atmosphere span:last-child { right: -22vmax; bottom: -18vmax; animation-delay: -9s; }
+.live .accessLayout {
+  background: #f9fcfa; border-color: #fff; border-radius: 27px;
+  box-shadow: 0 27px 75px #0b342729, 0 2px 8px #113d3012;
+}
+.live .cover {
+  min-width: 0;
+  background:
+    radial-gradient(ellipse at 28% 80%, #2488669c, transparent 53%),
+    radial-gradient(ellipse at 90% 45%, #116b605a, transparent 55%),
+    linear-gradient(137deg, #082924, #074236 64%, #071f21);
+}
+.live .cover::after { opacity: .45; }
+.live .cover h1 { font-size: clamp(32px, 4vw, 55px); }
+.live .cover > p { color: #d1e8df; }
+.live .accessForm { background: transparent; }
+.treasury-scene { position: relative; min-height: 245px; max-width: 480px; margin-top: 20px; perspective: 850px; }
+.treasury-grid {
+  position: absolute; inset: 10% -12% -20%; opacity: .55;
+  background:
+    repeating-linear-gradient(90deg, transparent 0 28px, #9be9d543 29px 30px),
+    repeating-linear-gradient(0deg, transparent 0 28px, #9be9d543 29px 30px);
+  transform: rotateX(58deg) rotateZ(-14deg);
+  mask-image: radial-gradient(ellipse, black, transparent 72%);
+}
+.treasury-orbit {
+  position: absolute; inset: 12% -3% 6%; border: 1px solid #92dfb96b;
+  border-radius: 50%; transform: rotate(-13deg) scaleY(.72);
+  box-shadow: 0 0 27px #8dd9b025, inset 0 0 26px #8dd9b025;
+}
+.treasury-orbit::after {
+  content: ""; position: absolute; left: 11%; bottom: 10%; width: 8px; height: 8px;
+  border-radius: 100%; background: #f9e39c; box-shadow: 0 0 18px 5px #ffc96e7f;
+}
+.treasury-hover { position: absolute; inset: 17% 12% 20%; transform-style: preserve-3d; animation: treasury-float 5s ease-in-out infinite; }
+.treasury-sculpture {
+  position: relative; width: 100%; height: 100%; transform-style: preserve-3d;
+  transform: rotateX(calc(17deg + var(--pitch, 0deg))) rotateY(calc(-18deg + var(--yaw, 0deg))) rotateZ(-9deg);
+  transition: transform .24s ease-out;
+}
+.treasury-plate { position: absolute; inset: 0; border-radius: 16px; border: 1px solid #d3f5e99c; }
+.treasury-plate-back { transform: translate3d(17px, 20px, -29px); background: #18775b8f; box-shadow: 5px 13px 40px #02120fa8; }
+.treasury-plate-middle { transform: translate3d(9px, 10px, -12px); background: #62ae96; }
+.treasury-plate-front {
+  display: grid; grid-template-columns: auto 1fr; align-items: center; align-content: space-between;
+  gap: 12px; padding: clamp(14px, 2vw, 24px); color: #174637;
+  background: linear-gradient(130deg, #f3ffed, #b5e1cd 66%, #8ccbb5);
+  box-shadow: inset 0 1px 3px white, 0 10px 20px #102e2445;
+}
+.treasury-receipt-icon { padding: 9px; border-radius: 11px; background: #155b48; color: #efffed; }
+.live .treasury-plate strong { font-size: clamp(14px, 2vw, 22px); line-height: 1.15; letter-spacing: -.03em; }
+.treasury-bars { grid-column: 1/-1; display: flex; align-items: end; gap: 7%; height: 36px; border-bottom: 1px solid #2c6c5465; }
+.treasury-bars i { width: 13%; height: 42%; background: #489b79; border-radius: 3px 3px 0 0; }
+.treasury-bars i:nth-child(2) { height: 59%; }
+.treasury-bars i:nth-child(3) { height: 51%; }
+.treasury-bars i:nth-child(4) { height: 79%; }
+.treasury-bars i:nth-child(5) { height: 100%; background: #124e3c; }
+.treasury-stamp {
+  position: absolute; right: -14px; bottom: -15px; display: grid; place-items: center;
+  width: 49px; height: 49px; border-radius: 50%; color: #513d12;
+  background: linear-gradient(135deg, #fff0b5, #ddb062); border: 1px solid #fff2b3;
+  transform: translateZ(37px); box-shadow: 1px 8px 22px #03251c7d;
+}
+.live .accessLayout, .treasury-demo, .live .ledgerTitle { animation: treasury-enter .45s ease-out both; }
+.live .metrics article, .live .entry, .live button { transition: background-color .25s, box-shadow .25s, border-color .25s, transform .25s; }
+.live .metrics article { background: #fafffc; border-color: #b2c9bd; box-shadow: 0 7px 22px #0d342615; }
+.live .metrics article:nth-child(2) { background: linear-gradient(125deg,#073e32,#0f5a45); border-color: #247763; }
+.live .metrics article:nth-child(2) :is(small,strong) { color: #edfff2; }
+.live .entry.is-approved { background: #e0f3e7; border-color: #7ab69b; }
+.live button:active:not(:disabled) { transform: translateY(1px); }
+@media (hover: hover) and (pointer: fine) {
+  .live .metrics article:hover { transform: translateY(-3px); box-shadow: 0 13px 25px #0d342625; }
+  .live .entry:hover { border-color: #7ab69b; box-shadow: 0 6px 18px #0d342615; }
+}
+.treasury-meter { margin-top: 12px; height: 6px; background: #ffffff33; border-radius: 999px; overflow: hidden; }
+.treasury-meter span { display: block; height: 100%; width: 100%; border-radius: inherit; background: #d0edaa; transition: width .55s cubic-bezier(.22,1,.36,1); }
+.treasury-meter .spent { width: 33.3333%; }
+.treasury-value { animation: treasury-enter .32s ease-out both; }
+@keyframes treasury-drift { to { transform: translate3d(9vmax, 5vmax, 0); } }
+@keyframes treasury-float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-9px); } }
+@keyframes treasury-enter { from { transform: translateY(9px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
+@media (max-width: 760px) {
+  .treasury-scene { min-height: 155px; max-width: 320px; margin: 12px auto 0; }
+  .treasury-hover { inset: 12% 15% 19%; }
+  .treasury-plate-front { padding: 10px 13px; gap: 5px; }
+  .treasury-bars { height: 24px; }
+  .treasury-receipt-icon { padding: 5px; }
+  .treasury-receipt-icon svg { width: 18px; height: 18px; }
+  .treasury-stamp { width: 34px; height: 34px; }
+  .treasury-stamp svg { width: 17px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .live *, .live *::before, .live *::after { animation: none !important; transition: none !important; }
+}
