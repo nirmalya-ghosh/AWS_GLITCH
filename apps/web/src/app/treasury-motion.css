@@ -251,6 +251,8 @@ body:has(.live) {
   background: rgba(16, 185, 129, 0.14);
   color: #a7f3d0;
   border: 1px solid rgba(110, 231, 183, 0.18);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
 }
 
 /* Glass Surface Containers */

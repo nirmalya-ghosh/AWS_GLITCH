@@ -766,18 +766,17 @@ export default function LiveLedger() {
             <ShieldCheck size={27} aria-hidden="true" />
             <h2>Sign in to Club Treasury</h2>
             <p>
-              Enter your demo username and the single public judge password to
-              open the pre-seeded ₹3,000 live AWS event and reach the Review
-              Desk with zero setup.
+              Select a demo role below and enter <code>CodeQuest#2026</code> to
+              open{" "}
+              <b>
+                {event === "replay-techfest-demo"
+                  ? "Campus TechFest — Fresh Replay"
+                  : event === "recording-16a9ac8a552c49869c70c3f58c54e012"
+                    ? "Campus TechFest — Judge Demo"
+                    : "your live AWS demo event"}
+              </b>{" "}
+              with all judge accounts pre-assigned.
             </p>
-            {event && (
-              <p className="guide-hint">
-                Target event ready: <code>{event}</code> (judge accounts{" "}
-                <code>treasurer</code>, <code>member</code>,{" "}
-                <code>reviewer-a</code>, <code>reviewer-b</code> already
-                assigned; ₹3,000 available with two ₹2,000 pending claims).
-              </p>
-            )}
             <div className="role-pills">
               {[
                 ["treasurer", "Treasurer"],
