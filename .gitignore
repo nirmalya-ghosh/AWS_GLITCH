@@ -1,0 +1,14 @@
+node_modules/
+.next/
+dist/
+cdk.out/
+.env
+.env.local
+*.tsbuildinfo
+.local-data/
+coverage/
+
+data/
+.vercel/
+apps/web/out/
+

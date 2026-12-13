@@ -1,0 +1,35 @@
+﻿{
+    "testedAt":  "2026-12-13T07:46:09.990Z",
+    "Api":  "https://2aeov1vwg3.execute-api.ap-southeast-2.amazonaws.com",
+    "TableName":  "club-treasury",
+    "event":  "test-ac720c28-a76a-434e-8fb2-4ca8a27c16ce",
+    "recording":  "recording-16a9ac8a552c49869c70c3f58c54e012",
+    "approvalResponses":  [
+                              {
+                                  "status":  200
+                              },
+                              {
+                                  "status":  409,
+                                  "error":  "Insufficient funds. Claim remains pending."
+                              }
+                          ],
+    "remainingPaise":  100000,
+    "claims":  [
+                   {
+                       "id":  "142a10c0-0b7f-4861-898f-8dfd70798427",
+                       "status":  "Approved"
+                   },
+                   {
+                       "id":  "a0f5385f-9c7d-4dee-a23e-8c5df8fb2be3",
+                       "status":  "Pending"
+                   }
+               ],
+    "approvalAuditCount":  1,
+    "retryStatus":  409,
+    "retryStateUnchanged":  true,
+    "consistentTableRead":  true,
+    "receiptDownload":  200,
+    "memberApproval":  403,
+    "unauthenticatedApproval":  401,
+    "productionBrowserRefresh":  "Passed in Chrome: Cognito sign-in, refreshed test event showed INR 1000, one Approved, one Pending and approval history."
+}

@@ -1,0 +1,23 @@
+{
+  "name": "club-treasury-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Club Treasury — Serverless Financial Tracking, Receipt AI Auditing & Reimbursement Platform",
+  "workspaces": [
+    "packages/shared",
+    "services/api",
+    "infra",
+    "apps/web"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "dev:api": "npm run dev --workspace=@club-treasury/api",
+    "dev:web": "npm run dev --workspace=@club-treasury/web",
+    "dev": "node scripts/dev-local.mjs",
+    "build": "npm run build --workspace=@club-treasury/shared && npm run build --workspace=@club-treasury/api && npm run build --workspace=@club-treasury/web",
+    "test": "npm run test --workspace=@club-treasury/shared && npm run test --workspace=@club-treasury/api",
+    "synth": "npm run build --workspace=@club-treasury/shared && npm run synth --workspace=@club-treasury/infra"
+  }
+}

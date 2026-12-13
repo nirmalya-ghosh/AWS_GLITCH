@@ -1,0 +1,253 @@
+{
+  "Comment": "Club Treasury Human-in-the-Loop Claim Approval Engine (Standard Workflow)",
+  "StartAt": "AnalyzeReceiptWithBedrock",
+  "States": {
+    "AnalyzeReceiptWithBedrock": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${AnalyzeReceiptLambdaArn}",
+        "Payload.$": "$"
+      },
+      "ResultPath": "$.aiAuditResult",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "States.TaskFailed"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ],
+      "Next": "CheckPolicyAndBudgetHeadroom"
+    },
+    "CheckPolicyAndBudgetHeadroom": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${PolicyCheckLambdaArn}",
+        "Payload": {
+          "claimId.$": "$.claimId",
+          "clubId.$": "$.clubId",
+          "eventId.$": "$.eventId",
+          "submitterId.$": "$.submitterId",
+          "amount.$": "$.amount",
+          "receiptSha256.$": "$.receiptSha256",
+          "aiAuditResult.$": "$.aiAuditResult.Payload"
+        }
+      },
+      "ResultPath": "$.policyResult",
+      "Next": "EvaluatePolicyOutcome"
+    },
+    "EvaluatePolicyOutcome": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.policyResult.Payload.hardBlocked",
+          "BooleanEquals": true,
+          "Next": "RejectPolicyViolation"
+        }
+      ],
+      "Default": "AwaitTreasurerReview"
+    },
+    "RejectPolicyViolation": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${FinalizeClaimLambdaArn}",
+        "Payload": {
+          "outcome": "REJECTED_POLICY",
+          "claimId.$": "$.claimId",
+          "clubId.$": "$.clubId",
+          "eventId.$": "$.eventId",
+          "reason.$": "$.policyResult.Payload.blockReason"
+        }
+      },
+      "End": true
+    },
+    "AwaitTreasurerReview": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke.waitForTaskToken",
+      "TimeoutSeconds": 172800,
+      "Parameters": {
+        "FunctionName": "${AssignReviewTaskLambdaArn}",
+        "Payload": {
+          "stage": "TREASURER_REVIEW",
+          "claimId.$": "$.claimId",
+          "clubId.$": "$.clubId",
+          "eventId.$": "$.eventId",
+          "tier.$": "$.policyResult.Payload.tier",
+          "requiresFacultyOverride.$": "$.policyResult.Payload.requiresFacultyOverride",
+          "taskToken.$": "$$.Task.Token"
+        }
+      },
+      "ResultPath": "$.treasurerDecision",
+      "Catch": [
+        {
+          "ErrorEquals": ["States.Timeout"],
+          "ResultPath": "$.timeoutError",
+          "Next": "SendTreasurerSlaReminder"
+        }
+      ],
+      "Next": "HandleTreasurerDecision"
+    },
+    "SendTreasurerSlaReminder": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${SendSlaReminderLambdaArn}",
+        "Payload": {
+          "stage": "TREASURER_REVIEW",
+          "claimId.$": "$.claimId",
+          "clubId.$": "$.clubId",
+          "eventId.$": "$.eventId"
+        }
+      },
+      "ResultPath": "$.slaReminderResult",
+      "Next": "AwaitTreasurerReview"
+    },
+    "HandleTreasurerDecision": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.treasurerDecision.action",
+          "StringEquals": "REJECT",
+          "Next": "ReleaseBudgetAndReject"
+        },
+        {
+          "Variable": "$.treasurerDecision.action",
+          "StringEquals": "REQUEST_INFO",
+          "Next": "AwaitMemberClarification"
+        },
+        {
+          "And": [
+            {
+              "Variable": "$.treasurerDecision.action",
+              "StringEquals": "APPROVE"
+            },
+            {
+              "Or": [
+                {
+                  "Variable": "$.policyResult.Payload.tier",
+                  "StringEquals": "TIER_2"
+                },
+                {
+                  "Variable": "$.policyResult.Payload.requiresFacultyOverride",
+                  "BooleanEquals": true
+                }
+              ]
+            }
+          ],
+          "Next": "AwaitFacultyReview"
+        }
+      ],
+      "Default": "FinalizeApprovedClaim"
+    },
+    "AwaitMemberClarification": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke.waitForTaskToken",
+      "TimeoutSeconds": 259200,
+      "Parameters": {
+        "FunctionName": "${AssignReviewTaskLambdaArn}",
+        "Payload": {
+          "stage": "CLARIFICATION_REQUIRED",
+          "claimId.$": "$.claimId",
+          "clubId.$": "$.clubId",
+          "eventId.$": "$.eventId",
+          "taskToken.$": "$$.Task.Token"
+        }
+      },
+      "ResultPath": "$.clarificationResponse",
+      "Next": "AwaitTreasurerReview"
+    },
+    "AwaitFacultyReview": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke.waitForTaskToken",
+      "TimeoutSeconds": 172800,
+      "Parameters": {
+        "FunctionName": "${AssignReviewTaskLambdaArn}",
+        "Payload": {
+          "stage": "FACULTY_APPROVAL",
+          "claimId.$": "$.claimId",
+          "clubId.$": "$.clubId",
+          "eventId.$": "$.eventId",
+          "tier.$": "$.policyResult.Payload.tier",
+          "requiresFacultyOverride.$": "$.policyResult.Payload.requiresFacultyOverride",
+          "taskToken.$": "$$.Task.Token"
+        }
+      },
+      "ResultPath": "$.facultyDecision",
+      "Catch": [
+        {
+          "ErrorEquals": ["States.Timeout"],
+          "ResultPath": "$.timeoutError",
+          "Next": "SendFacultySlaReminder"
+        }
+      ],
+      "Next": "HandleFacultyDecision"
+    },
+    "SendFacultySlaReminder": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${SendSlaReminderLambdaArn}",
+        "Payload": {
+          "stage": "FACULTY_APPROVAL",
+          "claimId.$": "$.claimId",
+          "clubId.$": "$.clubId",
+          "eventId.$": "$.eventId"
+        }
+      },
+      "ResultPath": "$.slaReminderResult",
+      "Next": "AwaitFacultyReview"
+    },
+    "HandleFacultyDecision": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.facultyDecision.action",
+          "StringEquals": "REJECT",
+          "Next": "ReleaseBudgetAndReject"
+        },
+        {
+          "Variable": "$.facultyDecision.action",
+          "StringEquals": "REQUEST_INFO",
+          "Next": "AwaitMemberClarification"
+        }
+      ],
+      "Default": "FinalizeApprovedClaim"
+    },
+    "ReleaseBudgetAndReject": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${FinalizeClaimLambdaArn}",
+        "Payload": {
+          "outcome": "REJECTED",
+          "claimId.$": "$.claimId",
+          "clubId.$": "$.clubId",
+          "eventId.$": "$.eventId"
+        }
+      },
+      "End": true
+    },
+    "FinalizeApprovedClaim": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${FinalizeClaimLambdaArn}",
+        "Payload": {
+          "outcome": "APPROVED",
+          "claimId.$": "$.claimId",
+          "clubId.$": "$.clubId",
+          "eventId.$": "$.eventId"
+        }
+      },
+      "End": true
+    }
+  }
+}

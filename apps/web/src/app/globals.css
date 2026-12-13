@@ -1,0 +1,49 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+}
+
+body {
+  background-color: #070a0f;
+  color: #e2e8f0;
+  font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+}
+
+/* Custom crisp scrollbars for financial command center */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #0b1017;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #273244;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #3b4b66;
+}
+
+@media print {
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+  .print-only-card {
+    border: 1px solid #cbd5e1 !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    box-shadow: none !important;
+  }
+}
+.live{max-width:980px;margin:auto;padding:32px 5vw;color:#dce9eb}.live header,.live .tools,.live .entry{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.live header{padding:10px 0 22px;border-bottom:1px solid #364a50}.live section,.live form{margin:24px 0}.live h1{font-size:clamp(32px,6vw,62px);font-weight:650;letter-spacing:-.055em}.live h2{font-size:22px;margin-bottom:12px}.live small{color:#8dd7bd}.live form,.live article{background:#121e25;padding:18px;border:1px solid #334850;border-radius:12px}.live label{display:grid;gap:5px;margin-bottom:14px}.live input{background:#09151b;border:1px solid #536870;border-radius:6px;padding:9px}.live button{padding:8px 14px;border-radius:7px;background:#ade4ce;color:#112920;font-weight:600}.live button:disabled{opacity:.55}.live .metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:24px 0}.live strong{display:block;font-size:30px}.live .entry{margin-bottom:10px}.live [role=status]{color:#f4d48d}.live form{max-width:640px}
