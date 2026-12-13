@@ -29,7 +29,7 @@ const reply = (statusCode, data) => ({
 const cash = (n) => Number.isSafeInteger(n) && n >= 0 && n <= 999999999;
 function note(s) {
   if (typeof s !== "string" || !s.trim() || s.length > 500)
-    fail(400, "Enter a reason of 1â€“500 characters");
+    fail(400, "Enter a reason of 1-500 characters");
   return s.trim();
 }
 async function pages(Command, input) {

@@ -696,6 +696,7 @@ export default function LiveLedger() {
                   set(next);
                   if (next.role === "Treasurer")
                     setPortfolio((await request("/portfolio")).ranking);
+                  if (desk) await loadLiveDesk(event, desk.claim.id);
                 })
               }
             >
@@ -715,6 +716,11 @@ export default function LiveLedger() {
               Sign out
             </button>
           </div>
+          {(busy || msg) && (
+            <p role="status" className="status-banner">
+              {busy ? "Loading ledger…" : msg}
+            </p>
+          )}
           {ledger && (
             <>
               <nav className="page-nav" aria-label="Workspace pages">
@@ -899,8 +905,12 @@ export default function LiveLedger() {
                           );
                           set(undefined);
                           setDesk(undefined);
+                          const url = new URL(location.href);
+                          url.searchParams.set("event", id);
+                          url.searchParams.delete("section");
+                          history.pushState(null, "", url.toString());
                           setEvent(id);
-                          navigateSection("overview");
+                          setSection("overview");
                         });
                       }}
                     >
@@ -1131,8 +1141,8 @@ export default function LiveLedger() {
                         <p>No receipt attached.</p>
                       ) : deskReceipt ? (
                         <>
-                          {deskPreviewUrl &&
-                            (deskReceipt.type === "application/pdf" ? (
+                          {deskPreviewUrl ? (
+                            deskReceipt.type === "application/pdf" ? (
                               <iframe
                                 className="desk-receipt"
                                 src={deskPreviewUrl}
@@ -1145,7 +1155,19 @@ export default function LiveLedger() {
                                 src={deskPreviewUrl}
                                 alt="Private receipt attached to this claim"
                               />
-                            ))}
+                            )
+                          ) : (
+                            <pre className="desk-text-preview">
+                              {(() => {
+                                try {
+                                  const raw = atob(deskReceipt.data);
+                                  return raw.slice(0, 2000);
+                                } catch {
+                                  return "Binary attachment (" + (deskReceipt.name || "receipt") + ")";
+                                }
+                              })()}
+                            </pre>
+                          )}
                           <button
                             disabled={busy}
                             onClick={() =>
@@ -1258,6 +1280,13 @@ export default function LiveLedger() {
                               " claim would leave " +
                               money(desk.projectedPaise)}
                           .
+                        </p>
+                      )}
+                      {ledger.role === "Treasurer" && !desk.eligible && (
+                        <p className="desk-warning">
+                          Approve funding is locked because a higher-ranked
+                          claim should be reviewed first or remaining funds are
+                          insufficient for this amount.
                         </p>
                       )}
                       <div className="tools">
@@ -1524,7 +1553,6 @@ export default function LiveLedger() {
           )}
         </>
       )}
-      {token && <p role="status">{busy ? "Loading ledger…" : msg}</p>}
     </main>
     <HowItWorksModal open={howOpen} onClose={() => setHowOpen(false)} />
     </>

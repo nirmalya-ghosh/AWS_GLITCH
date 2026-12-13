@@ -249,12 +249,25 @@ export default function Community() {
   const groupBase = "groups/" + groupId,
     eventBase = groupBase + "/events/" + eventId;
   const navigateSection = useCallback(
-    (next: CommunitySection, replace = false) => {
+    (
+      next: CommunitySection,
+      replace = false,
+      nextGroup?: string,
+      nextEvent?: string,
+    ) => {
       setSection(next);
       if (typeof window === "undefined") return;
       const url = new URL(location.href);
       if (url.searchParams.has("code")) return;
       url.searchParams.set("section", next);
+      if (nextGroup !== undefined) {
+        if (nextGroup) url.searchParams.set("group", nextGroup);
+        else url.searchParams.delete("group");
+      }
+      if (nextEvent !== undefined) {
+        if (nextEvent) url.searchParams.set("event", nextEvent);
+        else url.searchParams.delete("event");
+      }
       history[replace ? "replaceState" : "pushState"](null, "", url.toString());
     },
     [],
@@ -267,6 +280,10 @@ export default function Community() {
     const syncSection = () => {
       const q = new URLSearchParams(location.search);
       if (q.has("code")) return;
+      const g = q.get("group") || "";
+      const ev = q.get("event") || "";
+      if (g) setGroup(g);
+      if (ev) setEvent(ev);
       const s = q.get("section");
       if (
         s === "oversight" ||
@@ -351,9 +368,9 @@ export default function Community() {
     if (autoOtpRef.current === autoKey || sessionStorage.getItem(autoKey))
       return;
     autoOtpRef.current = autoKey;
-    sessionStorage.setItem(autoKey, "1");
     void run(async () => {
       await request(token, "send", {});
+      sessionStorage.setItem(autoKey, "1");
       setMessage(
         "Verification code sent automatically to " +
           profile.email +
@@ -515,7 +532,7 @@ export default function Community() {
       setLedger(undefined);
       setEvent(event);
     }
-    navigateSection("review");
+    navigateSection("review", false, group, event);
     void run(() => loadDesk(target, claim));
   }
   function review(
@@ -578,23 +595,39 @@ export default function Community() {
   }, [profile?.role]);
   useEffect(() => {
     if (!profile?.role) return;
-    if (section === "oversight" && !main) navigateSection("groups", true);
-    else if (section === "group" && (!activeGroup || !group))
-      navigateSection("groups", true);
-    else if (
-      ["ledger", "submit", "review", "history"].includes(section) &&
-      (!activeGroup || !ledger)
+    if (section === "oversight" && !main) {
+      navigateSection("groups", true, "", "");
+    } else if (section === "group" && !groupId) {
+      navigateSection("groups", true, "", "");
+    } else if (
+      ["ledger", "submit", "history"].includes(section) &&
+      (!groupId || !eventId)
     ) {
-      navigateSection(activeGroup && group ? "group" : "groups", true);
+      navigateSection(groupId ? "group" : "groups", true, groupId, "");
+    } else if (section === "review" && (!groupId || (!eventId && !desk))) {
+      navigateSection(groupId ? "group" : "groups", true, groupId, "");
     } else if (
       section === "submit" &&
-      (activeGroup?.archived || ledger?.role !== "Member")
+      activeGroup &&
+      ledger &&
+      (activeGroup.archived || ledger.role !== "Member")
     ) {
-      navigateSection("ledger", true);
-    } else if (section === "review" && !group?.manager) {
-      navigateSection("ledger", true);
+      navigateSection("ledger", true, groupId, eventId);
+    } else if (section === "review" && activeGroup && group && !group.manager) {
+      navigateSection("ledger", true, groupId, eventId);
     }
-  }, [section, main, activeGroup, group, ledger, profile?.role, navigateSection]);
+  }, [
+    section,
+    main,
+    groupId,
+    eventId,
+    desk,
+    activeGroup,
+    group,
+    ledger,
+    profile?.role,
+    navigateSection,
+  ]);
   return (
     <>
     <main className="live workspace" ref={shellRef} aria-hidden={howOpen}>
@@ -824,7 +857,7 @@ export default function Community() {
                           disabled={busy}
                           onClick={() => {
                             pick(r.group);
-                            navigateSection("group");
+                            navigateSection("group", false, r.group, "");
                             setTimeout(
                               () =>
                                 document
@@ -918,7 +951,7 @@ export default function Community() {
                           disabled={busy}
                           onClick={() => {
                             pick(g.id);
-                            navigateSection("group");
+                            navigateSection("group", false, g.id, "");
                           }}
                         >
                           Open group ledgers
@@ -991,7 +1024,8 @@ export default function Community() {
                         disabled={busy}
                         onChange={(e) => {
                           pick(e.target.value);
-                          if (e.target.value) navigateSection("group");
+                          if (e.target.value)
+                            navigateSection("group", false, e.target.value, "");
                         }}
                       >
                       <option value="">Choose a group</option>
@@ -1047,7 +1081,7 @@ export default function Community() {
                           disabled={busy}
                           onClick={() => {
                             pick(g.id);
-                            navigateSection("group");
+                            navigateSection("group", false, g.id, "");
                           }}
                         >
                           Open group
@@ -1233,7 +1267,11 @@ export default function Community() {
                                 },
                               );
                               await update(token);
+                              setDesk(undefined);
+                              setDeskReceipt(undefined);
+                              setLedger(undefined);
                               setEvent(id);
+                              navigateSection("ledger", false, groupId, id);
                             });
                           }}
                         >
@@ -1293,7 +1331,7 @@ export default function Community() {
                             setLedger(undefined);
                             setEvent(event.id);
                           }
-                          navigateSection("ledger");
+                          navigateSection("ledger", false, groupId, event.id);
                         }}
                       >
                         Open ledger
@@ -1303,6 +1341,19 @@ export default function Community() {
                 </div>
               </section>
             )}
+            {section === "group" && groupId && (!activeGroup || !group) && (
+              <section className="section-page" key="group-loading">
+                <p role="status">Loading group workspace…</p>
+              </section>
+            )}
+            {["ledger", "submit", "review", "history"].includes(section) &&
+              groupId &&
+              eventId &&
+              (!activeGroup || (!ledger && !desk)) && (
+                <section className="section-page" key="ledger-loading">
+                  <p role="status">Loading event ledger…</p>
+                </section>
+              )}
             {section === "ledger" && activeGroup && ledger && (
               <section className="section-page" key={section}>
                 <div className="tools">
@@ -1310,9 +1361,10 @@ export default function Community() {
                   <button
                     disabled={busy}
                     onClick={() =>
-                      run(async () =>
-                        setLedger(await request<Ledger>(token, eventBase)),
-                      )
+                      run(async () => {
+                        setLedger(await request<Ledger>(token, eventBase));
+                        if (desk) await loadDesk(eventBase, desk.claim.id);
+                      })
                     }
                   >
                     Refresh ledger
@@ -1674,8 +1726,8 @@ export default function Community() {
                           <p>No receipt attached.</p>
                         ) : deskReceipt ? (
                           <>
-                            {previewUrl &&
-                              (deskReceipt.type === "application/pdf" ? (
+                            {previewUrl ? (
+                              deskReceipt.type === "application/pdf" ? (
                                 <iframe
                                   className="desk-receipt"
                                   src={previewUrl}
@@ -1688,7 +1740,23 @@ export default function Community() {
                                   src={previewUrl}
                                   alt="Private receipt attached to this claim"
                                 />
-                              ))}
+                              )
+                            ) : (
+                              <pre className="desk-text-preview">
+                                {(() => {
+                                  try {
+                                    const raw = atob(deskReceipt.data);
+                                    return raw.slice(0, 2000);
+                                  } catch {
+                                    return (
+                                      "Binary attachment (" +
+                                      (deskReceipt.name || "receipt") +
+                                      ")"
+                                    );
+                                  }
+                                })()}
+                              </pre>
+                            )}
                             <button
                               disabled={busy}
                               onClick={() =>
@@ -1815,6 +1883,13 @@ export default function Community() {
                                 .
                               </p>
                             )}
+                          {!desk.eligible && (
+                            <p className="desk-warning">
+                              Approve funding is unavailable until higher-ranked
+                              claims are reviewed or remaining budget covers this
+                              amount.
+                            </p>
+                          )}
                           <button disabled={busy}>Save decision</button>
                         </Form>
                       )}

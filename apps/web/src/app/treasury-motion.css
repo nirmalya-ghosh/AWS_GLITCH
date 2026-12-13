@@ -441,6 +441,15 @@ body:has(.live) {
   min-height: 22px;
 }
 
+.live .status-banner {
+  margin: 12px 0;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.34);
+  color: #fde68a;
+}
+
 .live #signin-message,
 .workspace .workspace-error {
   color: #fecaca;
@@ -1076,6 +1085,21 @@ body:has(.live) {
 
 iframe.desk-receipt {
   height: 360px;
+}
+
+.desk-text-preview {
+  max-height: 240px;
+  overflow: auto;
+  padding: 12px 14px;
+  margin-bottom: 12px;
+  border-radius: 10px;
+  background: #030a08;
+  border: 1px solid rgba(110, 231, 183, 0.24);
+  color: #d1fae5;
+  font-family: var(--font-mono), monospace;
+  font-size: 12.5px;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .workspace .desk-check,
