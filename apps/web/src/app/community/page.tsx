@@ -1,5 +1,6 @@
 "use client";
 
+import { PdfReceiptPreview } from "@/components/PdfReceiptPreview";
 import {
   useCallback,
   useEffect,
@@ -3330,12 +3331,7 @@ export default function Community() {
                           <>
                             {previewUrl ? (
                               deskReceipt.type === "application/pdf" ? (
-                                <iframe
-                                  className="desk-receipt"
-                                  src={previewUrl}
-                                  title="Private PDF receipt"
-                                  sandbox=""
-                                />
+                                <PdfReceiptPreview key={previewUrl} src={previewUrl} />
                               ) : (
                                 <img
                                   className="desk-receipt"

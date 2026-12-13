@@ -1,5 +1,6 @@
 "use client";
 
+import { PdfReceiptPreview } from "@/components/PdfReceiptPreview";
 import {
   ArrowRight,
   Bell,
@@ -3577,12 +3578,7 @@ export default function LiveLedger() {
                             {receiptPreviewUrl ? (
                               reviewPreview.claim.receipt.type ===
                               "application/pdf" ? (
-                                <iframe
-                                  className="desk-receipt"
-                                  src={receiptPreviewUrl}
-                                  title="Receipt preview"
-                                  sandbox=""
-                                />
+                                <PdfReceiptPreview key={receiptPreviewUrl} src={receiptPreviewUrl} />
                               ) : (
                                 <img
                                   className="desk-receipt"

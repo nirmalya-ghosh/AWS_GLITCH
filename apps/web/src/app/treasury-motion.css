@@ -1470,6 +1470,34 @@ iframe.desk-receipt {
   height: 360px;
 }
 
+.pdf-receipt-preview {
+  min-width: 0;
+}
+
+.pdf-receipt-page {
+  overflow: auto;
+}
+
+.pdf-receipt-page canvas:not([hidden]) {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: #fff;
+}
+
+.pdf-receipt-page p {
+  padding: 12px;
+}
+
+.pdf-receipt-pages {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
 .desk-text-preview {
   max-height: 240px;
   overflow: auto;
