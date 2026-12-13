@@ -19,7 +19,7 @@
 - **How it works → Ask the AI guide** uses Gemini Nano on compatible Chrome devices. It answers questions about the product guide, roles, claims and approvals. The first use may download the model. The assistant has no access to workspace records or decision actions. [Chrome Prompt API](https://developer.chrome.com/docs/ai/prompt-api)
 - The AWS event API and the extended CDK environment described below are separate from the public sandbox.
 
-The production smoke check covered both routes and the demo notification flow. Local tests covered role guards, the claim lifecycle, and OTP rules with mocked mail delivery. Real delivery and signed-in multi-account browser workflows require separate pilot checks.
+The production smoke check covered both routes and the demo notification flow. Local tests covered role guards, the claim lifecycle, and OTP rules with mocked mail delivery. The isolated Sydney suite also passed role guards, group isolation, transfers, group archival, duplicate and replacement receipts, and an approval race that left INR 1,000. The Google account chooser opened. Real OTP inbox delivery and a signed-in multi-account browser walkthrough still require pilot checks.
 
 ## Table of Contents
 
