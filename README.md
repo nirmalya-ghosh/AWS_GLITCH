@@ -1,58 +1,340 @@
 # AWS GLITCH · Club Treasury
 
-[Live website](https://aws-glitch-treasury.vercel.app) · [Verified approval-policy test](docs/priority-evidence.json) · [Extended workspace architecture](docs/architecture.md)
+**A serverless financial ledger, receipt integrity auditor, and approval workflow platform for campus clubs.**
 
-Student clubs submit reimbursement claims against event budgets. A lightweight text classifier ranks competing work. The treasurer makes the final funding decision and can see how a budget cut affects the whole club.
+[Live Website](https://aws-glitch-treasury.vercel.app) · [Community Workspace (`/community/`)](https://aws-glitch-treasury.vercel.app/community/) · [Community Guide](docs/community-workspace.md) · [Extended Architecture](docs/architecture.md) · [Approval Policy Evidence](docs/priority-evidence.json)
 
-## Community workspace & 2-minute judge walkthrough
+---
 
-The separate authenticated community workspace (`/community/`) adds Google sign-in via Cognito, first-time SES email OTP verification, group membership & transfers, assigned Sub-Treasurers, a club-wide Main Treasurer oversight dashboard, the **Treasurer Review Desk** (with SHA-256 exact-match duplicate warnings and integer-paise budget previews), and **Event Closeout CSV** exports. See the full [role matrix, architecture, fingerprint coverage, setup, and 2-minute judge walkthrough](docs/community-workspace.md).
+## Table of Contents
 
-- **Requires authenticated `/community/` access**: Real Google sign-in, SES OTP onboarding, group join/transfer approvals, private S3 receipt inspection, duplicate exact-match acknowledgement, atomic approvals, club-wide Main Treasurer oversight, and event closeout CSV downloads.
-- **Public live demo & practice fallback (no Google/SES required)**: At `/` (`https://aws-glitch-treasury.vercel.app`), judges can sign in with **Username** + **Password** using the single public judge password **`CodeQuest#2026`** across all four Cognito demo accounts (`treasurer`, `member`, `reviewer-a`, `reviewer-b`), or open the offline in-browser simulation (`judge` / `CodeQuestDemo`). Both the live demo ledger (`/`) and `/community/` now include the **Treasurer Review Desk** (per-claim budget preview, duplicate receipt exact-match warnings, private receipt preview, claim timeline, `409` stale refresh) and **Event Closeout CSV** export.
+1. [Problem Statement & Guardrails](#1-problem-statement--guardrails)
+2. [Website Experience & End-to-End User Workflow](#2-website-experience--end-to-end-user-workflow)
+3. [System Architecture & Auth Topology](#3-system-architecture--auth-topology)
+4. [Backend Mechanism Functions & Transaction Flows](#4-backend-mechanism-functions--transaction-flows)
+   - [4.1 Community Onboarding, Role Guards & Gmail API / SES OTP Flow](#41-community-onboarding-role-guards--gmail-api--ses-otp-flow)
+   - [4.2 Live Claim Lifecycle, SHA-256 Receipt Vault, Naive Bayes Ranking & Atomic Approvals](#42-live-claim-lifecycle-sha-256-receipt-vault-naive-bayes-ranking--atomic-approvals)
+   - [4.3 Backend Function & API Route Reference](#43-backend-function--api-route-reference)
+   - [4.4 DynamoDB Single-Table Key Schema](#44-dynamodb-single-table-key-schema)
+5. [Extended AWS Serverless Stack (CDK, Step Functions, Bedrock & Athena)](#5-extended-aws-serverless-stack-cdk-step-functions-bedrock--athena)
+6. [2-Minute Judge Walkthroughs](#6-2-minute-judge-walkthroughs)
+7. [Deployment, Verification & Local Development](#7-deployment-verification--local-development)
 
-### Quick 2-minute judge walkthrough (`/community/`)
+---
 
-1. Sign in via Google at `/community/`, complete the SES OTP, and approve a fictional member's join request for **Technical Events** so they can submit a claim.
-2. Upload the same fictional receipt twice with different filenames. Open the **Review Desk** to verify the **Exact file match** warning, approve with a recorded acknowledgement reason, and confirm an unrelated **Cultural Events** reviewer cannot access the claim, receipt, or warning (`403`).
-3. In a separate ₹3,000 event, inspect the Review Desk budget preview (`₹3,000.00 available. Approving this ₹2,000.00 claim would leave ₹1,000.00.`), race two ₹2,000 approvals concurrently, and confirm 1 Approved, 1 Pending, ₹1,000 remaining, and 1 approval audit entry. Retry the approved request to verify idempotent `409` rejection and unchanged balance.
-4. Download **Export approved expenses CSV**, confirm only the single approved expense appears (with formula injection neutralized and no private receipt keys or bank details), and refresh the ledger to confirm persistence.
+## 1. Problem Statement & Guardrails
 
-## Judge walkthrough
+Campus clubs lose receipts across group chats, leave members waiting weeks without status visibility, and approve reimbursements without a real-time view of committed event budgets. **Club Treasury** enforces three non-negotiable architectural invariants across the UI, Lambda middleware, and DynamoDB transactions:
 
-1. On https://aws-glitch-treasury.vercel.app, enter a demo **Username** (`treasurer`, `member`, `reviewer-a`, or `reviewer-b`) and the single public judge password **`CodeQuest#2026`** (or click **Or open offline practice simulation** for the browser-only rehearsal).
-2. Sign in as **treasurer** (`CodeQuest#2026`). Create an event and set its budget, or open an existing event. In **Manage assigned accounts**, enter `member` and `reviewer-a, reviewer-b` so those Cognito usernames have event access.
-3. Sign in as **member** (`CodeQuest#2026`), choose the assigned event, and submit an expense with a purpose, optional deadline, and optional fictional receipt (up to 1 MiB). Upload the same receipt twice to test exact-match SHA-256 detection.
-4. Sign in as **reviewer-a** or **treasurer** (`CodeQuest#2026`), click **Open Review Desk** to inspect the private receipt preview, exact file match warnings, and per-claim budget preview, then **Request clarification**, **Reject**, or **Approve funding** (acknowledging any duplicate match when appropriate).
-5. As **treasurer**, inspect **Event funding order**, **Club funding priorities**, and click **Export approved expenses CSV** to download `event-closeout.csv` containing strictly approved expenses.
-6. In **Adjust event budget**, enter a revised total and reason. The ledger preserves committed spending, recalculates available funds, and blocks cuts below already-approved spending.
+| Guardrail | Architectural Enforcement |
+|---|---|
+| **Record Money, Never Move It** | Zero payment-movement SDKs (no Stripe, Razorpay, or bank transfer APIs). Reimbursements happen offline; treasurers only record ledger decisions and settlement references. |
+| **Strict PII & Receipt Privacy Isolation** | Live receipts are stored in a private S3 bucket (`aws-glitch-receipts-7d3ff1b61cce`) and served only after group/event membership checks. The extended workspace uses KMS envelope encryption in an isolated `PAYOUT_VAULT#` partition, masking displays (`•••• 4821`) and auditing every reveal. |
+| **Tamper-Evident, Concurrency-Safe Audit Trail** | Every mutation increments the event `BUDGET` `version` inside a single DynamoDB `TransactWriteCommand`, appends an immutable `AUDIT#` entry (plus SHA-256 hash chain `prevHash -> entryHash` in the extended stack), and fails stale or racing decisions with HTTP `409`. |
 
-The team lead can copy an account password on the original Windows deployment machine:
+---
 
-```powershell
-(Import-Clixml "$env:LOCALAPPDATA\ClubTreasuryDemo\treasurer.xml").GetNetworkCredential().Password | Set-Clipboard
+## 2. Website Experience & End-to-End User Workflow
+
+The deployed Next.js frontend ([`apps/web`](apps/web)) exposes three distinct workflows tailored for live AWS judging, real multi-group club operations, and offline rehearsal:
+
+1. **Public Live AWS Judge Demo (`/` at `https://aws-glitch-treasury.vercel.app`)**
+   - Protected by Cognito JWT authentication with a unified public judge password (**`CodeQuest#2026`**) across four isolated demo accounts: `treasurer`, `member`, `reviewer-a`, and `reviewer-b`.
+   - Includes a dedicated **`#how-it-works` Judge Guide** and inline helper explanations across every panel so judges can follow priority scoring, budget locks, duplicate receipt detection, and CSV exports directly inside the app.
+   - **Flow**:
+     - `treasurer` creates an event budget, assigns `member` / `reviewer-a` / `reviewer-b` in **Manage assigned accounts**, and can adjust budgets (blocked if reduced below committed spend).
+     - `member` submits claims with integer-paise amounts, purpose, optional deadline, and optional receipt (`<= 1 MiB`, PDF/PNG/JPEG), or replies to clarification requests with a replacement receipt.
+     - `reviewer-a` / `reviewer-b` / `treasurer` inspect **Event funding order** (ranked by [`priority.cjs`](services/live/priority.cjs)), open the **Treasurer Review Desk** (`GET /events/{eventId}/claims/{claimId}/review`), inspect the private S3 receipt, check **Exact file match** warnings and per-claim budget projections, and execute **Approve**, **Request clarification**, or **Reject**.
+     - `treasurer` downloads **`event-closeout.csv`** (`GET /events/{eventId}/closeout`) containing strictly approved expenses with spreadsheet formula injection neutralized.
+
+2. **Authenticated Community Workspace (`/community/` at `https://aws-glitch-treasury.vercel.app/community/`)**
+   - Uses **Google OAuth 2.0 (PKCE) via Amazon Cognito** + **6-digit email OTP verification** delivered via **Gmail API (`gmail.send`)** (or **Amazon SES** fallback). The configured founder (`CommunityFounderEmail`) is auto-verified (`autoVerifyFounder`) on first login as `Main Treasurer`.
+   - Adds multi-group isolation (`Technical Events`, `Cultural Events`, etc.), explicit **group join** and **group transfer** approvals, `Sub-Treasurer` role delegation, a **Main Treasurer Oversight Dashboard** (comparing groups, surfacing oldest unresolved claims, and forecasting groups where pending claims exceed remaining funds), cross-event intra-group SHA-256 duplicate warnings, and group-scoped **Event Closeout CSV** exports.
+
+3. **Offline Practice Simulation (`/` -> "Or open offline practice simulation")**
+   - Runs entirely in the browser (`judge` / `CodeQuestDemo`) as an instant zero-credential fallback clearly badged as `PUBLIC JUDGE DEMO · LOCAL SIMULATION`.
+
+```mermaid
+flowchart TB
+    User["Campus User or Judge Browser"]
+
+    subgraph Frontend["Next.js App Router on Vercel (apps/web)"]
+        DemoUI["Live Demo Ledger (/)\nLiveLedger.tsx + #how-it-works Guide"]
+        SimUI["Offline Simulation\nIn-browser Demo State"]
+        CommUI["Community Workspace (/community/)\nGoogle PKCE + OTP + Oversight + Review Desk"]
+    end
+
+    subgraph Auth["Amazon Cognito User Pools (ap-southeast-2)"]
+        DemoPool["Demo App Client\nUsername + CodeQuest#2026\nGroups: Treasurer, Approver, Member"]
+        CommPool["Community App Client\nGoogle OAuth Federation\nID Token (aud + email_verified)"]
+    end
+
+    subgraph Edge["Amazon API Gateway HTTP API"]
+        JwtAuth["Cognito JWT Authorizer\nRoute Throttling + CORS"]
+    end
+
+    subgraph Compute["AWS Lambda Node.js 20 (services/live/handler.cjs)"]
+        HandleFn["handle(e, context)\nEvent & Claim State Machine"]
+        CommFn["communityRequest + createCommunity\nOTP, Groups, Transfers & Club Guard"]
+        PriorityFn["rankWork()\nNaive Bayes + Urgency + Tie-Break"]
+        OtpMail["OTP Delivery Router\nGmail API (gmail.send) or SES Fallback"]
+    end
+
+    subgraph Storage["Stateful Persistence (ap-southeast-2)"]
+        DDB[("Amazon DynamoDB\nTable: club-treasury\nTransactWriteCommand")]
+        S3[("Amazon S3 Private Bucket\naws-glitch-receipts-7d3ff1b61cce\nlive-demo/ Raw Bytes")]
+        GoogleMail["Gmail API / Amazon SES\n6-Digit Verification Codes"]
+    end
+
+    User --> DemoUI
+    User --> SimUI
+    User --> CommUI
+
+    DemoUI -->|"Password Auth (Access Token)"| DemoPool
+    CommUI -->|"Google OAuth PKCE (ID Token)"| CommPool
+
+    DemoUI -->|"POST/GET /events/*"| JwtAuth
+    CommUI -->|"POST/GET /community/*"| JwtAuth
+
+    JwtAuth -->|"Access Token"| HandleFn
+    JwtAuth -->|"Community ID Token"| CommFn
+    CommFn -->|"Group-Scoped Proxy (cw-group-event)"| HandleFn
+    CommFn --> OtpMail
+    OtpMail --> GoogleMail
+    HandleFn --> PriorityFn
+    HandleFn --> DDB
+    CommFn --> DDB
+    HandleFn --> S3
 ```
 
-## How ranking and decisions work
+---
 
-The live Lambda runs a multinomial naïve Bayes classifier trained on small, fictional English descriptions of essential, operational and optional expenses. It scores claim titles and purposes, adds urgency for deadlines, then breaks equal scores by cost and claim ID. Unrecognized vocabulary receives a neutral text score. Its categories and scores are heuristics; the treasurer reviews supporting evidence. The model does not use member identities, receipt contents or submission timestamps. It requires no external model invocation.
+## 3. System Architecture & Auth Topology
 
-Each decision carries the event revision the treasurer or reviewer saw. DynamoDB commits the status, budget revision and audit item in one transaction. A concurrent change makes a stale decision fail with HTTP 409. The treasurer refreshes before acting again. Cuts below already-approved spending are rejected.
+The live production deployment separates **public judge demo credentials** from **authenticated community federation** inside [`scripts/live-stack.mjs`](scripts/live-stack.mjs):
 
-## Deployment and source
+- **Demo Client (`DemoClient`)**: Issues Cognito `access` tokens carrying `cognito:groups` (`Treasurer`, `Approver`, `Member`). `handle()` rejects any community token or `cw-` prefixed `eventId` on `/events/{eventId}` routes so demo users can never cross into community partitions.
+- **Community Client (`CommunityClient`)**: Validates `jwt.aud === COMMUNITY_CLIENT_ID` and `jwt.token_use === "id"` inside `communityRequest()`. Every `/community/groups/{group}/events/...` route resolves `workspace.ledgerAccess(identity, group, isWrite)` against DynamoDB before delegating into `handle(rewrittenEvent, context)` with a synthetic `cw-<group>-<event>` event key and a `context.guard` optimistic club-revision check.
 
-[![Live architecture](docs/live-architecture.svg)](docs/live-architecture.svg)
+---
 
-| Component | Implementation |
+## 4. Backend Mechanism Functions & Transaction Flows
+
+### 4.1 Community Onboarding, Role Guards & Gmail API / SES OTP Flow
+
+[`services/live/community.cjs`](services/live/community.cjs) and [`services/live/handler.cjs`](services/live/handler.cjs) manage identity verification, email changes, role approvals, and group transfers without ever trusting client-supplied role flags.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant B as Browser (/community/)
+    participant G as Google OAuth + Cognito
+    participant L as Lambda: communityRequest + createCommunity
+    participant M as Mailer (sendOtpViaGmailApi / sendOtpViaSes)
+    participant D as DynamoDB (COMMUNITY#AWS-GLITCH)
+
+    B->>G: PKCE Google Sign-In
+    G-->>B: Cognito ID Token (sub, email, email_verified)
+    B->>L: GET /community/status (Bearer ID Token)
+    L->>D: Read user profile + club STATE + pending joins
+
+    alt Founder (email == COMMUNITY_FOUNDER_EMAIL & verified)
+        L->>D: TransactWrite: Create/Update USER#sub as Main Treasurer (autoVerifyFounder)
+        L-->>B: 200 Dashboard (groups, oversight, actions, claims summary)
+    else Unverified email or email changed since last verification
+        L-->>B: 200 { verified: false, needsCode: true }
+        B->>L: POST /community/send
+        L->>L: Rate limit (sendCount <= 5, 60s cooldown) + HMAC-SHA256(OTP)
+        L->>D: Save OTP challenge hash + 10m TTL + increment rev
+        alt COMMUNITY_GMAIL_REFRESH_TOKEN is configured (hasGmailApi)
+            L->>M: sendOtpViaGmailApi(): POST oauth2/token -> buildOtpMimeMessage() -> Gmail users.messages.send
+            M-->>B: Primary inbox delivery from CommunitySender (bypasses SES sandbox)
+        else SES fallback (COMMUNITY_SES_FROM only)
+            L->>M: sendOtpViaSes(): SES SendEmailCommand (VerifyEmailIdentity on MessageRejected)
+        end
+        B->>L: POST /community/verify { code }
+        L->>L: timingSafeEqual(HMAC(code), storedHash) & attempt <= 5 & not expired
+        L->>D: TransactWrite: Mark USER#sub verified & consume OTP challenge
+    end
+
+    Note over B,D: Group Join, Transfer & Role Decisions
+    B->>L: POST /community/decide { kind: join|transfer, decision: approve|reject }
+    L->>D: Verify manager permissions + TransactWrite (remove old group if transfer, add GROUP_MEMBER#, bump club rev)
+    Note over L,D: All subsequent ledger mutations carry context.guard (#rev = expectedRev) so revoked/transferred users fail with 409!
+```
+
+**Key Backend Guarantees in `createCommunity()`**:
+- **Protected Role Escalation**: Normal role edits require `Main Treasurer`, cannot target self, and cannot leave the club with zero `Main Treasurer` accounts.
+- **Atomic Transfers**: Approving a `transfer` request removes the user's previous `GROUP_MEMBER#` key and grants the target group membership in a single `TransactWriteCommand`, bumping the club revision `rev` so any in-flight tabs from the old group fail `context.guard` with HTTP `409`.
+- **Gmail API MIME Hardening (`buildOtpMimeMessage`)**: Strips `\r` and `\n` from sender, recipient, and OTP inputs to prevent SMTP/MIME header injection before base64url-encoding the RFC 2822 payload.
+
+---
+
+### 4.2 Live Claim Lifecycle, SHA-256 Receipt Vault, Naive Bayes Ranking & Atomic Approvals
+
+Every event ledger operation flows through `handle(e, context)` in [`services/live/handler.cjs`](services/live/handler.cjs), pairing server-side receipt fingerprinting with deterministic ranking and strict optimistic concurrency control.
+
+```mermaid
+flowchart TD
+    Req["HTTP API Request -> handle(e, context)"] --> Route{"Route Branch"}
+
+    %% 1. Submit or Clarification Reply
+    Route -->|"POST /claims or /reply"| Validate["note() + cash() + ISO Date Check"]
+    Validate --> HasRec{"Has base64 receipt\n<= 1 MiB?"}
+    HasRec -->|"Yes"| SaveRec["saveReceipt()\n1. Decode base64 & validate exact round-trip\n2. Detect receiptMediaType() (%PDF / PNG / JPEG)\n3. PutObjectCommand to S3 live-demo/event/claim/rev\n4. SHA-256(bytes) -> Put RECEIPTS#group index\n5. If reply replaces receipt, Delete stale RECEIPTS# key"]
+    HasRec -->|"No"| PrepClaim["Build CLAIM# item (status=Pending)"]
+    SaveRec --> PrepClaim
+    PrepClaim --> CommitTx["TransactWriteCommand\nBump BUDGET version + Write CLAIM# + AUDIT# + context.guard"]
+
+    %% 2. Review Desk Inspection
+    Route -->|"GET /claims/{id}/review"| CheckRevRole{"Member or unauthorized\nSub-Treasurer?"}
+    CheckRevRole -->|"Yes"| Err403["403 Forbidden"]
+    CheckRevRole -->|"No"| CalcPreview["Server Budget Preview (Integer Paise)\nallocatedPaise = budgetPaise\napprovedPaise = budgetPaise - remainingPaise\notherPendingPaise = sum(other unresolved claims)\nprojectedPaise = remainingPaise - claim.amountPaise"]
+    CalcPreview --> DupLookup["exactMatches(claim, group)\nQuery PK=RECEIPTS#group, SK begins_with sha256#\nExclude self (claimId != claim.id)"]
+    DupLookup --> LegacyFlag{"claim.receiptKey?"}
+    LegacyFlag -->|"No receipt"| NoRec["receiptCheckStatus = NO_RECEIPT"]
+    LegacyFlag -->|"Has receiptSha256"| Checked["receiptCheckStatus = CHECKED"]
+    LegacyFlag -->|"Missing sha256"| Legacy["receiptCheckStatus = UNCHECKED_LEGACY"]
+
+    %% 3. Priority Classifier
+    Route -->|"GET /events/{id} or /portfolio"| ViewFn["view(rows, user) + rankWork(claims, remaining)"]
+    ViewFn --> NB["Multinomial Naive Bayes (priority.cjs)\nClasses: essential(65), operational(35), optional(5)\n+ Deadline Urgency (<=2d: +30, <=7d: +20, <=30d: +8)\nSort: score DESC -> amountPaise ASC -> id ASC\nGreedy allocation sets fund: true/false"]
+
+    %% 4. Atomic Decision Lock
+    Route -->|"POST /approve, /reject, /clarify, /budget"| VerLock{"body.version ==\nBUDGET.version?"}
+    VerLock -->|"Mismatch"| Err409["409 Conflict: Refresh Ledger"]
+    VerLock -->|"Match"| DecType{"Action Type"}
+    DecType -->|"/approve"| ApproveGuards["1. exactMatches() check -> require body.acknowledgeDuplicate\n2. Must match top state.ranking.find(fund == true)\n3. Set remainingPaise = remainingPaise - amountPaise\n4. Condition: #v=:v AND remainingPaise >= :amt AND #s=Pending"]
+    DecType -->|"/reject or /clarify"| NonDeduct["Keep remainingPaise untouched\nCondition: #v=:v AND #s=Pending"]
+    ApproveGuards --> CommitDecision["Single TransactWriteCommand\nUpdate BUDGET + Update CLAIM# + Put AUDIT# + context.guard"]
+    NonDeduct --> CommitDecision
+    CommitDecision -->|"TransactionCanceledException"| Err409
+
+    %% 5. Closeout CSV
+    Route -->|"GET /closeout"| ManagerOnly{"role == Treasurer?"}
+    ManagerOnly -->|"No"| Err403
+    ManagerOnly -->|"Yes"| CsvGen["closeout(state)\nFilter status == Approved\nJoin Approved AUDIT# decision timestamp + reviewerEmail\nNeutralize cells matching ^[=+@-] or tab/CR/LF\nExclude receiptKey & bank fields"]
+```
+
+---
+
+### 4.3 Backend Function & API Route Reference
+
+#### Live & Community Lambda ([`services/live/handler.cjs`](services/live/handler.cjs), [`community.cjs`](services/live/community.cjs), [`priority.cjs`](services/live/priority.cjs))
+
+| Function / Route | Purpose & Invariant |
 |---|---|
-| Next.js on Vercel | [Live ledger, account controls and funding lists](apps/web/src/components/LiveLedger.tsx) |
-| Cognito and API Gateway | JWT verification, groups and protected routes in [the live stack](scripts/live-stack.mjs) |
-| Sydney Lambda | [Server-side access, decisions, budget management and receipt handling](services/live/handler.cjs) |
-| Priority model | [Training examples, scoring and allocation algorithm](services/live/priority.cjs) |
-| DynamoDB and private S3 | Event partitions in `club-treasury` with a BUDGET item, CLAIM records and AUDIT history. Amounts use integer paise. Private fictional receipts use the existing bucket's `live-demo/` prefix. |
+| `handle(e, context)` | Entrypoint for `/events/{eventId}/*`; enforces JWT access tokens for demo routes, blocks cross-access to `cw-*` community events, and routes mutations through optimistic `version` checks. |
+| `communityRequest(e, jwt, workspace)` | Enforces `COMMUNITY_CLIENT_ID` ID tokens, verifies group membership/manager permissions via `workspace.ledgerAccess()`, aggregates club event rollups, and proxies authorized ledger requests into `handle()` with `context.guard`. |
+| `createCommunity(...)` | Implements `status`, `send`, `verify`, `role`, `assign-role`, `create-group`, `join`, `group`, `decide`, `remove`, and `manage-group`, using HMAC-SHA256 OTP challenges with rate limiting (`<= 5` sends, 60s cooldown) and attempt caps (`<= 5`). |
+| `buildOtpMimeMessage()` & `sendOtpViaGmailApi()` | Builds sanitized CRLF `multipart/alternative` emails and delivers via Gmail REST API (`oauth2/token` refresh -> `users/me/messages/send`), with `sendOtpViaSes()` fallback when `COMMUNITY_GMAIL_REFRESH_TOKEN` is unset. |
+| `saveReceipt()` & `exactMatches()` | Streams raw receipt bytes to private S3 (`<= 1 MiB`), computes SHA-256 server-side, writes `RECEIPTS#<group>` entries, atomically cleans up stale hashes on clarification resubmission, and detects identical-byte uploads across a group even when filenames differ. |
+| `rankWork(claims, remaining)` | Multinomial Naive Bayes text classifier (`essential` / `operational` / `optional`) + deadline urgency bonus (`+30`/`+20`/`+8`) without ever inspecting user identities, timestamps, or receipt contents. |
+| `closeout(state)` | Generates RFC 4180 CSV of strictly `Approved` expenses (`Expense`, `Amount (INR)`, `Reviewer`, `Decision UTC`), prepending `'` before `=`, `+`, `-`, `@`, tab, or newline prefixes to defeat spreadsheet formula injection. |
 
-Use Node 22+, run `npm ci`, then `npm test`. For the broader local development workspace run `npm run dev` and open http://localhost:3000. That workspace has a separate local data store and extended features.
+#### API Gateway HTTP Routes ([`scripts/live-stack.mjs`](scripts/live-stack.mjs))
 
-For the live stack, generate a CloudFormation template with `node scripts/live-stack.mjs live-stack.json`, then deploy stack `club-treasury-live` with profile `codequest`, region `ap-southeast-2`, `CAPABILITY_IAM` and parameter `Origin=https://aws-glitch-treasury.vercel.app`. Vercel builds the repository root using [vercel.json](vercel.json).
+- **Demo Ledger Routes (Cognito `DemoClient` Access Token)**:
+  - `GET /events/{eventId}` (`_directory` lists accessible events), `POST /events/{eventId}/create`, `POST /events/{eventId}/access`, `POST /events/{eventId}/budget`, `GET /events/{eventId}/portfolio`, `GET /events/{eventId}/closeout`
+  - `POST /events/{eventId}/claims`, `GET /events/{eventId}/claims/{claimId}/review`, `GET /events/{eventId}/claims/{claimId}/receipt`, `POST /events/{eventId}/claims/{claimId}/{approve|reject|clarify|reply}`
+- **Community Proxy Routes (Cognito `CommunityClient` ID Token)**:
+  - `GET|POST /community/{proxy+}` handling `status`, `send`, `verify`, `role`, `assign-role`, `create-group`, `join`, `decide`, `remove`, `manage-group`, `groups/{group}`, and `groups/{group}/events/{eventId}/...`
 
-The [live test](scripts/verify-live.mjs) creates an isolated event using four Cognito accounts. Supply their passwords privately as `CLUB_MEMBER`, `CLUB_REVIEWER_A`, `CLUB_REVIEWER_B` and `CLUB_TREASURER`, then run `node scripts/verify-live.mjs`. It checks access grants and revocation, ranking, insufficient allocations, concurrent finalization, clarification replies and visible rejection reasons. [Results](docs/priority-evidence.json).
+---
+
+### 4.4 DynamoDB Single-Table Key Schema
+
+Table: `club-treasury` (`PK` String, `SK` String — strongly consistent reads + `TransactWriteCommand`)
+
+| Domain | Partition Key (`PK`) | Sort Key (`SK`) | Key Attributes |
+|---|---|---|---|
+| **Demo Event Budget** | `EVENT#<eventId>` | `BUDGET` | `budgetPaise`, `remainingPaise`, `version`, `members[]`, `approvers[]` |
+| **Community Event Budget** | `EVENT#cw-<groupId>-<eventId>` | `BUDGET` | `groupId`, `name`, `budgetPaise`, `remainingPaise`, `version` |
+| **Expense Claim** | `EVENT#<key>` | `CLAIM#<claimId>` | `amountPaise`, `status`, `category`, `receiptKey`, `receiptSha256`, `receiptType`, `reason` |
+| **Immutable Audit Log** | `EVENT#<key>` | `AUDIT#<uuid>` | `claimId`, `action`, `approver`, `reviewerEmail`, `reason`, `acknowledgedDuplicate`, `matchedClaimIds[]`, `timestamp` |
+| **Duplicate Receipt Index** | `RECEIPTS#<groupId>` | `<sha256>#<claimId>#<rev>` | `claimId`, `eventId`, `title`, `submittedAt` (scoped strictly per group) |
+| **Community State & Guard** | `COMMUNITY#AWS-GLITCH` | `STATE` | `rev` (optimistic guard incremented on membership/transfer/archive changes) |
+| **Community Users / Groups** | `COMMUNITY#AWS-GLITCH` | `USER#<sub>`, `GROUP#<id>`, `GROUP_MEMBER#<group>#<sub>`, `JOIN#<ts>#<uuid>`, `OTP#<email>`, `AUDIT#<ts>#<uuid>` | Verified profile, global role, group membership, OTP HMAC hash & expiry, administrative log |
+
+---
+
+## 5. Extended AWS Serverless Stack (CDK, Step Functions, Bedrock & Athena)
+
+In addition to the lean Sydney live-stack deployed for public Track 6 judging, the repository includes the complete enterprise monorepo in [`packages/shared`](packages/shared), [`services/api`](services/api), [`infra`](infra), and [`apps/web/src/components`](apps/web/src/components) supporting dual-mode (`APP_MODE=local | aws`) execution:
+
+```mermaid
+flowchart LR
+    API["REST/HTTP Handlers\nservices/api/src/handlers/api/"] -->|"Upload Presign + Submit"| S3Rec["S3 Receipts (SSE-KMS)\nSHA-256 Dedupe"]
+    API -->|"Start Execution"| SFN["Step Functions\ninfra/statemachine/claim-approval.asl.json"]
+    SFN -->|"1. Extract & Audit"| Bedrock["analyze-receipt.ts\nBedrock Converse API"]
+    SFN -->|"2. Policy + Headroom"| Policy["policy-check.ts\nDuplicate & Tier Routing"]
+    Policy -->|"<= INR 2,000"| TreasWait["assign-review.ts (.waitForTaskToken)\nTreasurer Review"]
+    Policy -->|"> INR 2,000 or Over-Budget"| FacWait["assign-review.ts (.waitForTaskToken)\nTreasurer -> Faculty Escalation"]
+    TreasWait -.->|"48h Timeout Branch"| SLA["sla-reminder.ts\nSNS + SES Alert"]
+    TreasWait -->|"SendTaskSuccess"| Final["finalize-claim.ts\nDDB TransactWrite + Hash Chain + Parquet/JSON S3"]
+    FacWait -->|"SendTaskSuccess"| Final
+    Final --> Athena["Athena + Glue Catalog\nathena.ts + reports.ts"]
+    API -->|"KMS Envelope Vault"| Vault["payout-save.ts / payout-reveal.ts / payout-record.ts\nMasked (•••• 4821) + Audited Reveal"]
+```
+
+- **Shared Security & Schemas ([`packages/shared`](packages/shared))**: Zod schemas, tamper-evident `audit-chain.ts` (`prevHash -> entryHash`), `kms-vault.ts` envelope encryption & masking, and `policy.ts`.
+- **CDK Infrastructure ([`infra/lib/club-treasury-stack.ts`](infra/lib/club-treasury-stack.ts))**: Provisions Cognito RBAC (`Member`, `Treasurer`, `FacultyApprover`), DynamoDB with `GSI1`/`GSI2`/`GSI3`, KMS keys, private S3 buckets, Step Functions workflow, SNS alerts, Glue Data Catalog, and Athena workgroup.
+- **Full-Stack Components ([`apps/web/src/components`](apps/web/src/components))**: `BudgetCommandCenter.tsx`, `ClaimWizard.tsx`, `MemberTracker.tsx`, `ApprovalWorkbench.tsx`, `PayoutVaultView.tsx`, `AuditLedgerView.tsx`, and `ReportsAthenaStudio.tsx`.
+
+---
+
+## 6. 2-Minute Judge Walkthroughs
+
+### Path A: Public Live AWS Demo (`/` — Zero Setup, Real Sydney AWS)
+
+1. Open [https://aws-glitch-treasury.vercel.app](https://aws-glitch-treasury.vercel.app) and sign in using the unified public judge password **`CodeQuest#2026`** across four accounts: `treasurer`, `member`, `reviewer-a`, `reviewer-b` (or click **Or open offline practice simulation** for browser-only rehearsal).
+2. As **`treasurer`**: Create or select an event, add `member` and `reviewer-a, reviewer-b` under **Manage assigned accounts**, and review the live **Budget** card.
+3. As **`member`**: Submit a claim with purpose, optional deadline, and optional receipt (`<= 1 MiB`). Submit a second claim with the exact same file bytes under a different filename to trigger SHA-256 matching.
+4. As **`reviewer-a`** or **`treasurer`**: Click **Open Review Desk** to inspect the private receipt preview, **Exact file match** warning, and integer-paise **Budget preview** (`available`, `otherPending`, `projectedPaise`), then test **Request clarification**, **Reject**, or **Approve funding** (with duplicate acknowledgement).
+5. As **`treasurer`**: Click **Export approved expenses CSV** to download `event-closeout.csv` containing only approved items, then test **Adjust event budget** (confirms cuts below committed spend are rejected with `400`).
+
+### Path B: Authenticated Community Workspace (`/community/`)
+
+1. Sign in at [`/community/`](https://aws-glitch-treasury.vercel.app/community/) with Google. The configured founder skips OTP automatically; other users enter the 6-digit OTP delivered from the configured Gmail sender (`Gmail API`) or SES fallback. Approve a fictional member's join request for **Technical Events**.
+2. Upload the same fictional receipt twice under different filenames (`original.txt`, `renamed.txt`). Confirm the **Review Desk** highlights **Exact file match**, requires acknowledgement + reason on approval, and returns HTTP `403` if a **Cultural Events** reviewer attempts to read the claim, receipt, or warning.
+3. In a fresh **₹3,000** event with two **₹2,000** pending claims, confirm the preview reads `₹3,000.00 available. Approving this ₹2,000.00 claim would leave ₹1,000.00.`, fire both approvals concurrently, and verify **1 Approved**, **1 Pending**, **₹1,000.00 remaining**, and **1 approval audit entry**; retrying the approved request returns **`409`** with balance unchanged.
+4. Download **Export approved expenses CSV** and refresh the deployed page to verify persistence.
+
+---
+
+## 7. Deployment, Verification & Local Development
+
+### Prerequisites
+
+- Node.js `>= 20` (tested with Node 22+)
+- AWS CLI configured with profile `codequest` in `ap-southeast-2` for live AWS commands
+
+### Test Commands
+
+```bash
+# Install dependencies
+npm ci
+
+# Run shared & extended API unit/integration test suites
+npm test
+
+# Verify Gmail API MIME construction, header-injection protection & OAuth error paths
+node scripts/verify-gmail-otp.cjs
+
+# Run full isolated AWS DynamoDB + S3 community transaction suite (requires codequest AWS credentials)
+BUCKET_NAME=aws-glitch-receipts-7d3ff1b61cce AWS_REGION=ap-southeast-2 AWS_PROFILE=codequest node scripts/verify-community.cjs
+
+# Run end-to-end live Cognito/API demo verification
+CLUB_MEMBER=... CLUB_REVIEWER_A=... CLUB_REVIEWER_B=... CLUB_TREASURER=... node scripts/verify-live.mjs
+```
+
+### Local Dual-Mode Workspace (`APP_MODE=local`)
+
+```bash
+npm run dev
+# Opens local frontend + seeded local API at http://localhost:3000
+```
+
+### Deploy Live CloudFormation Stack (`club-treasury-live`)
+
+Generate the template via `node scripts/live-stack.mjs live-stack.json`, upload it to S3 (since inline code exceeds the 51,200-byte direct body limit), and update stack `club-treasury-live` in `ap-southeast-2` with `CAPABILITY_IAM`, `Origin=https://aws-glitch-treasury.vercel.app`, and `UsePreviousValue=true` on existing `NoEcho` secrets (`GoogleClientSecret`, `CommunityOtpSecret`, `GmailRefreshToken`). Vercel deploys the root monorepo automatically via [`vercel.json`](vercel.json).
