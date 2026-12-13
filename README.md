@@ -55,7 +55,8 @@ The deployed Next.js frontend ([`apps/web`](apps/web)) exposes three distinct wo
 3. **Offline Practice Simulation (`/` -> "Or open offline practice simulation")**
    - Runs entirely in the browser (`judge` / `CodeQuestDemo`) using **`Mandatory safety permit`** and **`Optional souvenir gifts`** against a ₹3,000.00 budget as a zero-credential fallback clearly badged as `PUBLIC JUDGE DEMO · LOCAL SIMULATION`.
 
-4. **Mobile-First Responsive UX**
+4. **Design System, Brand Icons & Mobile-First Responsive UX**
+   - Styled with self-hosted **Plus Jakarta Sans** (`400`–`800`) and **JetBrains Mono** (`500`–`700`) via `@fontsource`, custom Sovereign Emerald landmark favicons ([`icon.svg`](apps/web/public/icon.svg), [`favicon.ico`](apps/web/public/favicon.ico), [`apple-touch-icon.png`](apps/web/public/apple-touch-icon.png)), and header/guide GitHub links ([`GitHubRepoLink.tsx`](apps/web/src/components/GitHubRepoLink.tsx)).
    - Configured with `viewport-fit=cover`, safe-area padding, `16px` mobile form inputs (preventing iOS auto-zoom), `>= 44px` touch targets, a single-row horizontally swipeable `.page-nav` pill bar on phones (`<= 680px`), adaptive 2-column metric grids (`<= 480px`), responsive `Review Desk` receipt & stats stacking, `92dvh` locked modal framing with horizontally scrollable reference tables, and `overflow-wrap: anywhere` for long email/UUID values.
 
 ```mermaid
@@ -163,14 +164,14 @@ sequenceDiagram
     end
 
     Note over B,D: Group Join, Transfer & Role Decisions
-    B->>L: POST /community/decide { kind: join|transfer, decision: approve|reject }
-    L->>D: Verify manager permissions + TransactWrite (remove old group if transfer, add GROUP_MEMBER#, bump club rev)
-    Note over L,D: All subsequent ledger mutations carry context.guard (#rev = expectedRev) so revoked/transferred users fail with 409!
+    B->>L: POST /community/decide { group, sub, status, reason }
+    L->>D: Verify manager permissions + TransactWrite (remove old MEMBERSHIP# if transfer, add MEMBERSHIP#, bump REVISION)
+    Note over L,D: All subsequent ledger mutations carry context.guard (revision=:r) so revoked/transferred users fail with 409!
 ```
 
 **Key Backend Guarantees in `createCommunity()`**:
 - **Protected Role Escalation**: Normal role edits require `Main Treasurer`, cannot target self, and cannot leave the club with zero `Main Treasurer` accounts.
-- **Atomic Transfers**: Approving a `transfer` request removes the user's previous `GROUP_MEMBER#` key and grants the target group membership in a single `TransactWriteCommand`, bumping the club revision `rev` so any in-flight tabs from the old group fail `context.guard` with HTTP `409`.
+- **Atomic Transfers**: Approving a `transfer` request removes the user's previous `MEMBERSHIP#` key and grants the target group membership in a single `TransactWriteCommand`, bumping the club `revision` so any in-flight tabs from the old group fail `context.guard` with HTTP `409`.
 - **Gmail API MIME Hardening (`buildOtpMimeMessage`)**: Strips `\r` and `\n` from sender, recipient, and OTP inputs to prevent SMTP/MIME header injection before base64url-encoding the RFC 2822 payload.
 
 ---
@@ -258,8 +259,9 @@ Table: `club-treasury` (`PK` String, `SK` String — strongly consistent reads +
 | **Expense Claim** | `EVENT#<key>` | `CLAIM#<claimId>` | `amountPaise`, `status`, `category`, `receiptKey`, `receiptSha256`, `receiptType`, `reason` |
 | **Immutable Audit Log** | `EVENT#<key>` | `AUDIT#<uuid>` | `claimId`, `action`, `approver`, `reviewerEmail`, `reason`, `acknowledgedDuplicate`, `matchedClaimIds[]`, `timestamp` |
 | **Duplicate Receipt Index** | `RECEIPTS#<groupId>` | `<sha256>#<claimId>#<rev>` | `claimId`, `eventId`, `title`, `submittedAt` (scoped strictly per group) |
-| **Community State & Guard** | `COMMUNITY#AWS-GLITCH` | `STATE` | `rev` (optimistic guard incremented on membership/transfer/archive changes) |
-| **Community Users / Groups** | `COMMUNITY#AWS-GLITCH` | `USER#<sub>`, `GROUP#<id>`, `GROUP_MEMBER#<group>#<sub>`, `JOIN#<ts>#<uuid>`, `OTP#<email>`, `AUDIT#<ts>#<uuid>` | Verified profile, global role, group membership, OTP HMAC hash & expiry, administrative log |
+| **Community Revision Guard** | `COMMUNITY#AWS-GLITCH` | `REVISION` | `revision` (optimistic guard incremented on membership/transfer/archive changes) |
+| **Community OTP Challenges** | `COMMUNITY#AWS-GLITCH#OTP` | `<sub>` | `hash` (HMAC-SHA256), `nonce`, `expires`, `sentAt`, `window`, `sends`, `attempts` |
+| **Community Users / Groups** | `COMMUNITY#AWS-GLITCH` | `USER#<sub>`, `GROUP#<id>`, `MEMBERSHIP#<group>#<sub>`, `REQUEST#<group>#<sub>`, `NOTICE#<sub>#<id>`, `HISTORY#<uuid>` | Verified profile, global role, group membership, join/transfer decisions, member action notices, administrative log |
 
 ---
 
@@ -328,6 +330,9 @@ node scripts/verify-gmail-otp.cjs
 
 # Run full isolated AWS DynamoDB + S3 community transaction suite (requires codequest AWS credentials)
 BUCKET_NAME=aws-glitch-receipts-7d3ff1b61cce AWS_REGION=ap-southeast-2 AWS_PROFILE=codequest node scripts/verify-community.cjs
+
+# Seed/reset both shareable judge demo events (Campus TechFest — Judge Demo & Fresh Replay)
+AWS_PROFILE=codequest AWS_REGION=ap-southeast-2 node scripts/seed-live-demo.mjs
 
 # Run end-to-end live Cognito/API demo verification
 CLUB_MEMBER=... CLUB_REVIEWER_A=... CLUB_REVIEWER_B=... CLUB_TREASURER=... node scripts/verify-live.mjs
