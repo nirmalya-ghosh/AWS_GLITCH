@@ -821,11 +821,11 @@ The repository contains two AWS infrastructure paths. They share the Club Treasu
 
 | Dimension | Live application stack | Extended CDK stack |
 |---|---|---|
-| Infrastructure source | \`scripts/live-stack.mjs\` generates a CloudFormation template | \`infra/lib/club-treasury-stack.ts\` |
+| Infrastructure source | `scripts/live-stack.mjs` generates a CloudFormation template | `infra/lib/club-treasury-stack.ts` |
 | Lambda runtime | Node.js 22 | Node.js 20 for CDK NodejsFunction constructs |
 | API | API Gateway HTTP API, JWT authorizers and proxy integration | API Gateway HTTP API with Cognito authorizer, CORS and throttling |
-| Persistence | Existing \`club-treasury\` DynamoDB table | CDK-defined \`ClubTreasuryTable\` with three GSIs |
-| Receipt storage | Existing \`aws-glitch-receipts-7d3ff1b61cce\` bucket | CDK-defined KMS-encrypted, versioned private S3 bucket |
+| Persistence | Existing `club-treasury` DynamoDB table | CDK-defined `ClubTreasuryTable` with three GSIs |
+| Receipt storage | Existing `aws-glitch-receipts-7d3ff1b61cce` bucket | CDK-defined KMS-encrypted, versioned private S3 bucket |
 | Approval orchestration | Live Lambda handler executes the approval logic and DynamoDB transactions | Standard Step Functions state machine with human task tokens |
 | AI and analytics | Not in the live request path described above | Bedrock, Glue, Athena and analytics S3 resources are defined |
 | Encryption design | Uses the existing bucket/table configuration and AWS service encryption defaults/configuration | Dedicated customer-managed KMS key is explicitly defined for CDK resources |
@@ -835,7 +835,7 @@ The repository contains two AWS infrastructure paths. They share the Club Treasu
 
 ### Infrastructure relationship
 
-\`\`\`mermaid
+```mermaid
 flowchart TB
     REPO["AWS_GLITCH repository"]
     REPO --> LIVE["Live infrastructure generator<br/>scripts/live-stack.mjs"]
@@ -857,7 +857,7 @@ flowchart TB
     class REPO repo
     class LIVE,TEMPLATE,LIVEAWS,LIVEAPP live
     class CDK,SYNTH,CDKTF,EXT,EXTAPP cdk
-\`\`\`
+```
 
 ## 12.2 Amazon Cognito — identity, federation and token issuance
 
@@ -866,19 +866,19 @@ flowchart TB
 
 **What it does:** Cognito establishes the identity of a person using the application. It authenticates users and issues signed tokens that the API can validate. It is not the application database and it does not, by itself, decide whether a person may approve a particular claim.
 
-**Live implementation — \`scripts/live-stack.mjs\`:**
+**Live implementation — `scripts/live-stack.mjs`:**
 
-1. Creates an \`AWS::Cognito::UserPool\` resource.
+1. Creates an `AWS::Cognito::UserPool` resource.
 2. Creates a public web app client with no client secret, appropriate for a browser application.
 3. Configures authentication flows and token validity.
-4. Creates Cognito groups for the judge/demo application: \`Member\`, \`Approver\` and \`Treasurer\`.
+4. Creates Cognito groups for the judge/demo application: `Member`, `Approver` and `Treasurer`.
 5. When the community feature is enabled, creates a Google identity provider and a separate community app client.
 6. Maps Google's verified email attributes into Cognito identity attributes.
 7. Creates a Cognito domain for the community OAuth sign-in flow.
 
 **Authentication sequence:**
 
-\`\`\`mermaid
+```mermaid
 sequenceDiagram
     autonumber
     actor User
@@ -900,7 +900,7 @@ sequenceDiagram
     API->>Lambda: Forward authenticated request
     Lambda->>Lambda: Check application role and resource membership
     Lambda-->>Browser: Scoped application response
-\`\`\`
+```
 
 **Token responsibilities:**
 
@@ -910,7 +910,7 @@ sequenceDiagram
 | Access token | Represents authorised access in the configured Cognito flow |
 | JWT issuer | Identifies the trusted Cognito User Pool |
 | JWT audience / client ID | Ensures the token was issued for the expected application client |
-| Subject (\`sub\`) | Stable Cognito identity key used to associate a community profile |
+| Subject (`sub`) | Stable Cognito identity key used to associate a community profile |
 | Verified email | Used by the community onboarding and OTP verification logic |
 
 **Important implementation detail:** the community backend resolves the user's saved role from DynamoDB using the Cognito subject. A user cannot become a Main Treasurer simply by editing a browser variable or sending a different role string. The first-founder provisioning rule is handled server-side.
@@ -928,13 +928,13 @@ sequenceDiagram
 
 **Live configuration:**
 
-- Resource type: \`AWS::ApiGatewayV2::Api\`.
-- Protocol: \`HTTP\`.
-- Integration: \`AWS_PROXY\`.
-- Payload format: \`2.0\`.
+- Resource type: `AWS::ApiGatewayV2::Api`.
+- Protocol: `HTTP`.
+- Integration: `AWS_PROXY`.
+- Payload format: `2.0`.
 - JWT authorizer: Cognito issuer and expected client audience.
-- Identity source: \`$request.header.Authorization\`.
-- Default stage: \`$default\`, with automatic deployment.
+- Identity source: `$request.header.Authorization`.
+- Default stage: `$default`, with automatic deployment.
 - CORS: configured browser origin, GET/POST methods and Authorization/Content-Type headers.
 - Lambda invocation: explicitly permitted to the API Gateway service principal for the relevant route ARN.
 
@@ -942,25 +942,25 @@ sequenceDiagram
 
 | Route | Operation |
 |---|---|
-| \`POST /events/{eventId}/create\` | Create an event |
-| \`POST /events/{eventId}/access\` | Establish event access |
-| \`POST /events/{eventId}/budget\` | Configure event budget |
-| \`GET /events/{eventId}\` | Read event state |
-| \`GET /events/{eventId}/portfolio\` | Retrieve event portfolio information |
-| \`POST /events/{eventId}/claims\` | Submit an expense claim |
-| \`POST /events/{eventId}/claims/{claimId}/approve\` | Approve a claim |
-| \`POST /events/{eventId}/claims/{claimId}/reject\` | Reject a claim |
-| \`POST /events/{eventId}/claims/{claimId}/clarify\` | Request clarification |
-| \`POST /events/{eventId}/claims/{claimId}/reply\` | Submit clarification response |
-| \`GET /events/{eventId}/claims/{claimId}/receipt\` | Retrieve a receipt |
-| \`GET /events/{eventId}/claims/{claimId}/review\` | Retrieve reviewer context |
-| \`GET /events/{eventId}/closeout\` | Export approved expense closeout |
+| `POST /events/{eventId}/create` | Create an event |
+| `POST /events/{eventId}/access` | Establish event access |
+| `POST /events/{eventId}/budget` | Configure event budget |
+| `GET /events/{eventId}` | Read event state |
+| `GET /events/{eventId}/portfolio` | Retrieve event portfolio information |
+| `POST /events/{eventId}/claims` | Submit an expense claim |
+| `POST /events/{eventId}/claims/{claimId}/approve` | Approve a claim |
+| `POST /events/{eventId}/claims/{claimId}/reject` | Reject a claim |
+| `POST /events/{eventId}/claims/{claimId}/clarify` | Request clarification |
+| `POST /events/{eventId}/claims/{claimId}/reply` | Submit clarification response |
+| `GET /events/{eventId}/claims/{claimId}/receipt` | Retrieve a receipt |
+| `GET /events/{eventId}/claims/{claimId}/review` | Retrieve reviewer context |
+| `GET /events/{eventId}/closeout` | Export approved expense closeout |
 
-The optional community routes are conditional resources: \`GET /community/{proxy+}\` and \`POST /community/{proxy+}\`, protected by the community Cognito client authorizer.
+The optional community routes are conditional resources: `GET /community/{proxy+}` and `POST /community/{proxy+}`, protected by the community Cognito client authorizer.
 
 **Request pipeline:**
 
-\`\`\`mermaid
+```mermaid
 flowchart LR
     B["Browser"] --> TLS["HTTPS"]
     TLS --> CORS["CORS preflight / origin policy"]
@@ -980,7 +980,7 @@ flowchart LR
     class JWT auth
     class INTEG,L,RESP compute
     class E401 error
-\`\`\`
+```
 
 **Security boundary:** CORS controls which browser origins can read cross-origin responses. It is not authentication and does not prevent direct API calls from non-browser clients. JWT authorisation and Lambda's own role/resource checks are the security controls.
 
@@ -1001,15 +1001,15 @@ flowchart LR
 
 | Setting | Configured value |
 |---|---|
-| Runtime | \`nodejs22.x\` |
-| Handler | \`index.handler\` |
+| Runtime | `nodejs22.x` |
+| Handler | `index.handler` |
 | Timeout | 15 seconds |
-| Deployment code | Built by \`scripts/live-stack.mjs\` from the live handler and its local modules |
-| Table environment variable | \`TABLE_NAME=club-treasury\` |
-| Receipt bucket variable | \`BUCKET_NAME=aws-glitch-receipts-7d3ff1b61cce\` |
+| Deployment code | Built by `scripts/live-stack.mjs` from the live handler and its local modules |
+| Table environment variable | `TABLE_NAME=club-treasury` |
+| Receipt bucket variable | `BUCKET_NAME=aws-glitch-receipts-7d3ff1b61cce` |
 | Community configuration | Conditional client ID, OTP secret, founder email, provider and Gmail secret ID |
 
-The live build process embeds the priority and community modules into the handler bundle. This is why the Lambda deployment can execute the logic from \`services/live/handler.cjs\`, \`services/live/priority.cjs\` and \`services/live/community.cjs\` as one packaged handler.
+The live build process embeds the priority and community modules into the handler bundle. This is why the Lambda deployment can execute the logic from `services/live/handler.cjs`, `services/live/priority.cjs` and `services/live/community.cjs` as one packaged handler.
 
 **What happens inside Lambda:**
 
@@ -1024,7 +1024,7 @@ The live build process embeds the priority and community modules into the handle
 
 **AWS SDK clients:** the live handler constructs DynamoDB Document Client and S3 clients. The document client makes it possible to work with normal JavaScript objects while the SDK translates requests into DynamoDB operations.
 
-**Extended CDK implementation:** the CDK stack defines multiple purpose-specific Node.js 20 Lambda functions through a shared \`makeLambda\` factory. It configures memory, timeout, environment variables, source maps, bundling and one-month CloudWatch log retention. API functions and Step Functions task functions receive separate IAM grants.
+**Extended CDK implementation:** the CDK stack defines multiple purpose-specific Node.js 20 Lambda functions through a shared `makeLambda` factory. It configures memory, timeout, environment variables, source maps, bundling and one-month CloudWatch log retention. API functions and Step Functions task functions receive separate IAM grants.
 
 **Why separate Lambda roles matter:** a claims function should not automatically have the same permissions as a payout-details reveal function. The CDK design separates receipt access, claim processing, audit reading, payout vault operations, report generation and workflow tasks.
 
@@ -1039,32 +1039,32 @@ The live build process embeds the priority and community modules into the handle
 
 **What it does:** DynamoDB is the application's low-latency NoSQL persistence layer. It stores event budgets, claims, role-scoped community records, receipt fingerprints and audit information.
 
-**Live implementation:** the live Lambda connects to the existing table \`club-treasury\`. Its event records use a partition key for the event and sort-key prefixes to identify the budget, claims and audit rows. The community module uses a separate community partition namespace.
+**Live implementation:** the live Lambda connects to the existing table `club-treasury`. Its event records use a partition key for the event and sort-key prefixes to identify the budget, claims and audit rows. The community module uses a separate community partition namespace.
 
 **Typical live event records:**
 
 | Record | Partition key | Sort key |
 |---|---|---|
-| Event budget | \`EVENT#<eventId>\` | \`BUDGET\` |
-| Claim | \`EVENT#<eventId>\` | \`CLAIM#<claimId>\` |
-| Audit event | \`EVENT#<eventId>\` | \`AUDIT#<auditId>\` |
-| Receipt fingerprint | \`RECEIPTS#<scope>\` | \`<sha256>#<claimId>#<revision>\` |
+| Event budget | `EVENT#<eventId>` | `BUDGET` |
+| Claim | `EVENT#<eventId>` | `CLAIM#<claimId>` |
+| Audit event | `EVENT#<eventId>` | `AUDIT#<auditId>` |
+| Receipt fingerprint | `RECEIPTS#<scope>` | `<sha256>#<claimId>#<revision>` |
 
 **Community records:**
 
 | Record | Partition key | Sort key |
 |---|---|---|
-| Community revision | \`COMMUNITY#AWS-GLITCH\` | \`REVISION\` |
-| User profile | \`COMMUNITY#AWS-GLITCH\` | \`USER#<cognito-sub>\` |
-| Group | \`COMMUNITY#AWS-GLITCH\` | \`GROUP#<groupId>\` |
-| Membership | \`COMMUNITY#AWS-GLITCH\` | \`MEMBERSHIP#<groupId>#<sub>\` |
-| Join request | \`COMMUNITY#AWS-GLITCH\` | \`REQUEST#<groupId>#<sub>\` |
-| Audit history | \`COMMUNITY#AWS-GLITCH\` | \`HISTORY#<uuid>\` |
-| OTP challenge | \`COMMUNITY#AWS-GLITCH#OTP\` | Cognito subject |
+| Community revision | `COMMUNITY#AWS-GLITCH` | `REVISION` |
+| User profile | `COMMUNITY#AWS-GLITCH` | `USER#<cognito-sub>` |
+| Group | `COMMUNITY#AWS-GLITCH` | `GROUP#<groupId>` |
+| Membership | `COMMUNITY#AWS-GLITCH` | `MEMBERSHIP#<groupId>#<sub>` |
+| Join request | `COMMUNITY#AWS-GLITCH` | `REQUEST#<groupId>#<sub>` |
+| Audit history | `COMMUNITY#AWS-GLITCH` | `HISTORY#<uuid>` |
+| OTP challenge | `COMMUNITY#AWS-GLITCH#OTP` | Cognito subject |
 
 **How a claim is persisted:**
 
-\`\`\`mermaid
+```mermaid
 flowchart TD
     CLAIM["Validated claim payload"] --> READ["Read event budget and current claims"]
     READ --> PREP["Prepare claim, receipt reference and audit metadata"]
@@ -1088,21 +1088,21 @@ flowchart TD
     class TX,CHECK tx
     class COMMIT,BUDGET,STATE,AUDIT,RESULT success
     class CANCEL,RETRY fail
-\`\`\`
+```
 
-**Atomic approval implementation:** the live handler uses \`TransactWriteCommand\` from \`@aws-sdk/lib-dynamodb\`. The approval path calculates the next balance and adds a condition against the budget version and valid claim state. The transaction updates the budget and claim and writes the corresponding audit record as a single unit. If any condition fails, DynamoDB cancels the transaction instead of committing only part of it.
+**Atomic approval implementation:** the live handler uses `TransactWriteCommand` from `@aws-sdk/lib-dynamodb`. The approval path calculates the next balance and adds a condition against the budget version and valid claim state. The transaction updates the budget and claim and writes the corresponding audit record as a single unit. If any condition fails, DynamoDB cancels the transaction instead of committing only part of it.
 
 The amount is represented in paise as an integer. This avoids floating-point currency arithmetic: ₹2,000 is represented as 200000 paise. A balance check is therefore an integer comparison.
 
-**Community concurrency:** \`community.cjs\` reads a revision snapshot and includes a revision condition in the transaction that saves changes. Concurrent role or membership updates cannot silently overwrite a newer community state; the stale operation receives a conflict and must reload.
+**Community concurrency:** `community.cjs` reads a revision snapshot and includes a revision condition in the transaction that saves changes. Concurrent role or membership updates cannot silently overwrite a newer community state; the stale operation receives a conflict and must reload.
 
-**Extended CDK table:** \`ClubTreasuryTable\` is a separate table definition with \`PK\` and \`SK\`, on-demand billing, point-in-time recovery, customer-managed KMS encryption and three GSIs:
+**Extended CDK table:** `ClubTreasuryTable` is a separate table definition with `PK` and `SK`, on-demand billing, point-in-time recovery, customer-managed KMS encryption and three GSIs:
 
-- \`GSI1\`: status/reviewer-oriented query patterns.
-- \`GSI2\`: member/submitter-oriented query patterns.
-- \`GSI3\`: event-oriented rollups and claim access patterns.
+- `GSI1`: status/reviewer-oriented query patterns.
+- `GSI2`: member/submitter-oriented query patterns.
+- `GSI3`: event-oriented rollups and claim access patterns.
 
-Do not assume those three GSIs are present on the live \`club-treasury\` table merely because they are defined in the CDK stack.
+Do not assume those three GSIs are present on the live `club-treasury` table merely because they are defined in the CDK stack.
 
 **Relevant source:** [Live ledger and transactions](services/live/handler.cjs) · [Community revision guard](services/live/community.cjs) · [CDK table and indexes](infra/lib/club-treasury-stack.ts)
 
@@ -1120,19 +1120,19 @@ Do not assume those three GSIs are present on the live \`club-treasury\` table m
 1. The browser submits a receipt payload as base64 in the claim request.
 2. Lambda validates the encoded payload, decoded byte count and supported file signature.
 3. Lambda generates a unique object key using the event, claim and a random revision identifier.
-4. Lambda calls S3 \`PutObject\`.
+4. Lambda calls S3 `PutObject`.
 5. Lambda computes SHA-256 over the decoded bytes.
 6. The claim and receipt fingerprint are persisted in DynamoDB.
-7. When an authorised reviewer opens the receipt, Lambda retrieves the object using \`GetObject\` and returns the content.
+7. When an authorised reviewer opens the receipt, Lambda retrieves the object using `GetObject` and returns the content.
 
 Example live key structure:
 
-\`\`\`text
+```text
 live-demo/
   <event-id>/
     <claim-id>/
       <unique-revision-id>
-\`\`\`
+```
 
 **Live security boundary:** the live handler uses the bucket name from its Lambda environment and calls S3 through the AWS SDK. Its execution role is granted object read/write permissions for the configured receipt prefix. The browser does not receive general bucket access.
 
@@ -1151,7 +1151,7 @@ The CDK design also defines a separate private analytics bucket. These explicit 
 
 **Receipt integrity diagram:**
 
-\`\`\`mermaid
+```mermaid
 sequenceDiagram
     autonumber
     actor Member
@@ -1173,7 +1173,7 @@ sequenceDiagram
     Lambda->>S3: GetObject
     S3-->>Lambda: Receipt bytes
     Lambda-->>Reviewer: Receipt response
-\`\`\`
+```
 
 **Failure boundary:** S3 and DynamoDB do not participate in one shared transaction. If the S3 upload succeeds but the DynamoDB write fails, an unreferenced S3 object can remain. A production cleanup job should reconcile object keys against ledger references and apply a safe retention policy before deleting anything.
 
@@ -1188,14 +1188,14 @@ sequenceDiagram
 
 **What it does:** IAM authorises AWS services and Lambda execution roles to call other AWS APIs. Cognito authenticates application users; IAM controls what the backend compute is allowed to do inside the AWS account. These are different security layers.
 
-**Live execution role:** the generated CloudFormation template creates a Lambda execution role trusted by \`lambda.amazonaws.com\`. Its policy includes the permissions required by the live handler, including:
+**Live execution role:** the generated CloudFormation template creates a Lambda execution role trusted by `lambda.amazonaws.com`. Its policy includes the permissions required by the live handler, including:
 
 - DynamoDB item, query, scan, put, update, delete and condition-check operations on the configured table.
 - S3 object read/write operations for the receipt prefix.
 - Conditional Secrets Manager access for the Gmail OTP secret.
 - Conditional SES sending and identity-verification permissions for the SES OTP mode.
 
-**API Gateway invocation:** a separate Lambda permission allows \`apigateway.amazonaws.com\` to invoke the handler for the intended API route ARN. This is not the same as granting the browser permission to invoke Lambda.
+**API Gateway invocation:** a separate Lambda permission allows `apigateway.amazonaws.com` to invoke the handler for the intended API route ARN. This is not the same as granting the browser permission to invoke Lambda.
 
 **Extended CDK permission separation:**
 
@@ -1212,9 +1212,9 @@ sequenceDiagram
 | Athena API | Athena query APIs, Glue metadata read and analytics S3 |
 | Audit API | DynamoDB read-only |
 
-**Payout vault least-privilege example:** the CDK design intentionally gives the member-side save Lambda \`kms:GenerateDataKey\` but reserves \`kms:Decrypt\` for the Treasurer-only reveal Lambda. The ordinary claims handler does not receive KMS decrypt access to the payout vault. This is a design in the extended CDK stack, not a claim that the live application currently deploys that vault.
+**Payout vault least-privilege example:** the CDK design intentionally gives the member-side save Lambda `kms:GenerateDataKey` but reserves `kms:Decrypt` for the Treasurer-only reveal Lambda. The ordinary claims handler does not receive KMS decrypt access to the payout vault. This is a design in the extended CDK stack, not a claim that the live application currently deploys that vault.
 
-\`\`\`mermaid
+```mermaid
 flowchart TB
     APIGW["API Gateway"]
     APIGW --> EVENTS["Events Lambda"]
@@ -1239,7 +1239,7 @@ flowchart TB
     class APIGW api
     class EVENTS,CLAIMS,SAVE,REVEAL,AUDIT fn
     class DDB,SFN,S3,KMS data
-\`\`\`
+```
 
 **Production hardening note:** review the generated and deployed IAM policies against the exact API calls and resource ARNs. Where supported, prefer table/index-specific ARNs, S3 prefix-scoped resources, secret-specific ARNs, condition keys and narrowly scoped KMS grants. Avoid wildcard permissions unless the service API genuinely requires them.
 
@@ -1256,16 +1256,16 @@ flowchart TB
 
 **Live implementation:**
 
-- The conditional CloudFormation resource is named \`club-treasury-live/gmail-otp\`.
-- It is intended to hold Gmail API OAuth fields: \`client_id\`, \`client_secret\`, \`refresh_token\` and \`sender\`.
-- The Lambda execution role receives \`secretsmanager:GetSecretValue\` for the secret when community features are enabled.
+- The conditional CloudFormation resource is named `club-treasury-live/gmail-otp`.
+- It is intended to hold Gmail API OAuth fields: `client_id`, `client_secret`, `refresh_token` and `sender`.
+- The Lambda execution role receives `secretsmanager:GetSecretValue` for the secret when community features are enabled.
 - The handler loads and parses the secret through the AWS SDK.
 - The handler caches the parsed configuration for up to five minutes to avoid fetching the same secret on every OTP request.
 - The secret resource has a retain deletion policy in the generated template.
 
 **Runtime flow:**
 
-\`\`\`mermaid
+```mermaid
 sequenceDiagram
     participant L as Lambda
     participant SM as Secrets Manager
@@ -1279,7 +1279,7 @@ sequenceDiagram
     L->>Gmail: Send MIME OTP message
     Gmail-->>L: Message submission response
     L-->>L: Cache configuration for up to 5 minutes
-\`\`\`
+```
 
 **Important:** Secrets Manager protects the credential at rest and controls retrieval through IAM. It does not automatically rotate a Gmail refresh token or guarantee that Google's OAuth grant remains valid. The repository includes explicit handling for expired/revoked authorisation and delivery errors.
 
@@ -1296,10 +1296,10 @@ sequenceDiagram
 
 **Live OTP configuration:**
 
-- CloudFormation parameter \`CommunityOtpProvider\` accepts \`gmail\` or \`ses\`.
-- The default generated parameter is \`gmail\`.
-- When \`ses\` is selected, the Lambda handler calls the SES SDK's \`SendEmail\` operation.
-- The handler can request \`VerifyEmailIdentity\` for the sender identity.
+- CloudFormation parameter `CommunityOtpProvider` accepts `gmail` or `ses`.
+- The default generated parameter is `gmail`.
+- When `ses` is selected, the Lambda handler calls the SES SDK's `SendEmail` operation.
+- The handler can request `VerifyEmailIdentity` for the sender identity.
 - The sender address is provided through the community sender configuration.
 - The generated Lambda policy includes SES send/verification permissions only when community resources are enabled.
 
@@ -1307,7 +1307,7 @@ sequenceDiagram
 
 **Email path:**
 
-\`\`\`mermaid
+```mermaid
 flowchart LR
     EVENT["OTP or workflow event"] --> L["Lambda"]
     L --> MODE{"Configured provider"}
@@ -1326,7 +1326,7 @@ flowchart LR
     class L compute
     class MODE,G,SES,VERIFY provider
     class INBOX output
-\`\`\`
+```
 
 **Operational prerequisites:** verify the SES sender/domain, confirm the AWS region, review sandbox restrictions and request production sending access when required. IAM permission alone does not establish deliverability. The actual sender verification and account sending status must be checked in the AWS account.
 
@@ -1361,7 +1361,7 @@ flowchart LR
 
 **Troubleshooting flow:**
 
-\`\`\`mermaid
+```mermaid
 flowchart TD
     ALERT["Unexpected application behaviour"] --> API["Inspect API Gateway access / execution signals"]
     API --> L["Inspect Lambda log stream"]
@@ -1385,7 +1385,7 @@ flowchart TD
     class API,L,AUTH,DB,S3,MAIL,PERF inspect
     class CLASS decision
     class FIX fix
-\`\`\`
+```
 
 **Privacy:** do not log raw OTP codes, access tokens, refresh tokens, receipt contents, bank details or other secrets. Log correlation identifiers and safe error metadata instead.
 
@@ -1396,7 +1396,7 @@ flowchart TD
 <details>
 <summary><strong>Service implementation: AWS Step Functions Standard Workflow</strong></summary>
 
-**Deployment boundary:** this workflow is defined by \`infra/lib/club-treasury-stack.ts\` and \`infra/statemachine/claim-approval.asl.json\`. The live \`services/live/handler.cjs\` approval route uses direct Lambda/DynamoDB logic; it does not call this state machine in the live request path documented earlier.
+**Deployment boundary:** this workflow is defined by `infra/lib/club-treasury-stack.ts` and `infra/statemachine/claim-approval.asl.json`. The live `services/live/handler.cjs` approval route uses direct Lambda/DynamoDB logic; it does not call this state machine in the live request path documented earlier.
 
 **What the CDK workflow does:**
 
@@ -1410,11 +1410,11 @@ flowchart TD
 8. Handles review timeouts with an SLA reminder task.
 9. Invokes a finalisation Lambda for approved or rejected outcomes.
 
-**Callback pattern:** the state machine passes \`$.Task.Token\` to the review-assignment Lambda. The application stores or associates that token with the pending review task. When the authorised decision endpoint receives a human decision, the decision Lambda uses the Step Functions task-response permission to call the callback API and resume the paused execution.
+**Callback pattern:** the state machine passes `$.Task.Token` to the review-assignment Lambda. The application stores or associates that token with the pending review task. When the authorised decision endpoint receives a human decision, the decision Lambda uses the Step Functions task-response permission to call the callback API and resume the paused execution.
 
 **Workflow diagram:**
 
-\`\`\`mermaid
+```mermaid
 stateDiagram-v2
     [*] --> ReceiptAnalysis
     ReceiptAnalysis --> PolicyAndBudgetCheck
@@ -1435,7 +1435,7 @@ stateDiagram-v2
     FacultyReview --> Approved: Approve
     Approved --> [*]
     Rejected --> [*]
-\`\`\`
+```
 
 **Timeouts in the ASL definition:**
 
@@ -1471,16 +1471,16 @@ The review timeout transitions to a reminder task and then returns to the corres
 
 **Implementation wiring:**
 
-1. The CDK stack configures \`BEDROCK_MODEL_ID\`, defaulting to \`anthropic.claude-3-5-sonnet-20241022-v2:0\`.
-2. The receipt-analysis Lambda is granted \`bedrock:InvokeModel\` for the configured model ARN and the listed Amazon Nova Pro model ARN.
+1. The CDK stack configures `BEDROCK_MODEL_ID`, defaulting to `anthropic.claude-3-5-sonnet-20241022-v2:0`.
+2. The receipt-analysis Lambda is granted `bedrock:InvokeModel` for the configured model ARN and the listed Amazon Nova Pro model ARN.
 3. The receipt-analysis function is also granted read access to the receipt bucket and read/write access to the CDK DynamoDB table.
 4. Step Functions invokes the receipt-analysis Lambda.
-5. The Lambda's output is stored in the workflow state as \`aiAuditResult\`.
+5. The Lambda's output is stored in the workflow state as `aiAuditResult`.
 6. The policy-check Lambda receives the AI result and evaluates the claim against deterministic policy and budget rules.
 
 **AI-assisted does not mean AI-authorised:** the model can help interpret receipt information, but it must not independently commit a financial approval. The policy and budget checks and the authorised human decision remain separate controls.
 
-\`\`\`mermaid
+```mermaid
 flowchart LR
     RECEIPT["Receipt object in S3"] --> ANALYSE["Receipt analysis Lambda"]
     ANALYSE --> BEDROCK["Amazon Bedrock model"]
@@ -1495,7 +1495,7 @@ flowchart LR
     class RECEIPT data
     class ANALYSE,BEDROCK,EXTRACT ai
     class POLICY,REVIEW,FINAL policy
-\`\`\`
+```
 
 **Operational requirements:** verify model availability in the deployment region, model access, exact model ID, IAM resource ARN, request quotas and cost controls. Treat extracted fields as untrusted until validated. Never send unnecessary personal or financial information to a model.
 
@@ -1512,21 +1512,21 @@ flowchart LR
 
 **CDK key configuration:**
 
-- Alias: \`alias/club-treasury-cmk\`.
+- Alias: `alias/club-treasury-cmk`.
 - Key rotation: enabled.
 - Removal policy: retain.
 - Intended use: protect receipt and analytics storage and support payout-vault envelope encryption.
 
 **Envelope encryption concept:**
 
-1. A trusted Lambda asks KMS for a data key using \`GenerateDataKey\`.
+1. A trusted Lambda asks KMS for a data key using `GenerateDataKey`.
 2. KMS returns a plaintext data key and an encrypted copy of that key.
 3. The application encrypts sensitive data locally using the plaintext data key and a suitable authenticated-encryption scheme.
 4. The application stores the ciphertext and encrypted data key, not the plaintext data key.
-5. When a permitted Treasurer reveal operation is requested, the reveal Lambda calls KMS \`Decrypt\` on the encrypted data key.
+5. When a permitted Treasurer reveal operation is requested, the reveal Lambda calls KMS `Decrypt` on the encrypted data key.
 6. The application uses the decrypted data key for the authorised, short-lived reveal operation and records the access event.
 
-\`\`\`mermaid
+```mermaid
 sequenceDiagram
     autonumber
     participant Member
@@ -1546,9 +1546,9 @@ sequenceDiagram
     KMS-->>Reveal: Plaintext data key
     Reveal->>Reveal: Decrypt for authorised reveal
     Reveal-->>Member: Restricted short-lived display
-\`\`\`
+```
 
-**CDK IAM separation:** the payout-save function receives \`kms:GenerateDataKey\`; the Treasurer-only reveal function receives \`kms:Decrypt\`. The normal claims handler is intentionally not granted payout-vault decrypt access.
+**CDK IAM separation:** the payout-save function receives `kms:GenerateDataKey`; the Treasurer-only reveal function receives `kms:Decrypt`. The normal claims handler is intentionally not granted payout-vault decrypt access.
 
 **S3 and DynamoDB encryption:** the CDK table and buckets are configured with the CMK. S3 versioning and public-access blocking are enabled for the CDK buckets. The key's retain policy helps avoid accidental key deletion when the stack is removed.
 
@@ -1567,14 +1567,14 @@ sequenceDiagram
 
 **CDK topics:**
 
-- \`club-treasury-budget-burn-alerts\`
-- \`club-treasury-sla-anomaly-alerts\`
+- `club-treasury-budget-burn-alerts`
+- `club-treasury-sla-anomaly-alerts`
 
 Both topics are configured with the CDK KMS key. The event Lambda, policy-check Lambda, SLA reminder Lambda and finalisation Lambda receive publish permissions for the topics relevant to their responsibility.
 
 **Intended event flow:**
 
-\`\`\`mermaid
+```mermaid
 flowchart TD
     EVENT["Application / workflow event"]
     EVENT --> BUDGET{"Budget threshold or budget event?"}
@@ -1592,9 +1592,9 @@ flowchart TD
     class BUDGET,SLA decision
     class BT,ST topic
     class SUB1,SUB2 sub
-\`\`\`
+```
 
-SNS provides publish/subscribe fan-out. A topic can deliver a message to configured subscribers such as email endpoints, queues or downstream services. Creating a topic and granting \`sns:Publish\` does not automatically create a subscriber or guarantee that a notification reaches a human.
+SNS provides publish/subscribe fan-out. A topic can deliver a message to configured subscribers such as email endpoints, queues or downstream services. Creating a topic and granting `sns:Publish` does not automatically create a subscriber or guarantee that a notification reaches a human.
 
 **Relevant source:** [CDK SNS topics and publish grants](infra/lib/club-treasury-stack.ts)
 
@@ -1609,11 +1609,11 @@ SNS provides publish/subscribe fan-out. A topic can deliver a message to configu
 
 **CDK resources:**
 
-- Database: \`club_treasury_analytics\`.
-- Table: \`approved_claims\`.
+- Database: `club_treasury_analytics`.
+- Table: `approved_claims`.
 - Table type: external table.
 - Data format: JSON.
-- Partition dimensions: \`year\` and \`event_id\`.
+- Partition dimensions: `year` and `event_id`.
 - Partition projection: enabled.
 - Schema fields include claim ID, club ID, event name, category, vendor, amount, tier, status, submitter, timestamps, turnaround and receipt SHA-256.
 
@@ -1624,7 +1624,7 @@ SNS provides publish/subscribe fan-out. A topic can deliver a message to configu
 3. Athena reads the Glue catalogue to understand the dataset's columns and partitions.
 4. Queries scan the matching S3 objects rather than querying the live DynamoDB ledger.
 
-\`\`\`mermaid
+```mermaid
 flowchart LR
     APPROVED["Approved claim data"] --> S3["Analytics S3 bucket"]
     S3 --> PREFIX["year=YYYY / event_id=..."]
@@ -1640,7 +1640,7 @@ flowchart LR
     class APPROVED,S3,PREFIX source
     class GLUE,TABLE catalog
     class ATHENA,RESULTS query
-\`\`\`
+```
 
 **Why partitioning matters:** filtering by year and event can reduce the amount of S3 data scanned. Partition projection lets Athena calculate partition locations from configured rules instead of requiring every partition to be individually registered.
 
@@ -1657,25 +1657,25 @@ flowchart LR
 
 **CDK workgroup configuration:**
 
-- Workgroup: \`club_treasury_wg\`.
+- Workgroup: `club_treasury_wg`.
 - State: enabled.
 - Enforce workgroup configuration: enabled.
-- Query output: \`s3://<analytics-bucket>/athena-results/\`.
+- Query output: `s3://<analytics-bucket>/athena-results/`.
 - Query-result encryption: SSE-KMS using the treasury CMK.
 
 **Execution path:**
 
 1. The authorised reporting interface calls the Athena API Lambda.
-2. Lambda submits a SQL statement with \`StartQueryExecution\`.
+2. Lambda submits a SQL statement with `StartQueryExecution`.
 3. Athena resolves the database/table schema through Glue.
 4. Athena reads the matching partitioned JSON objects from analytics S3.
-5. Lambda checks query execution using \`GetQueryExecution\`.
-6. Lambda obtains rows using \`GetQueryResults\`.
+5. Lambda checks query execution using `GetQueryExecution`.
+6. Lambda obtains rows using `GetQueryResults`.
 7. Query results are stored in the configured S3 result location.
 
 **Example analytical questions:**
 
-\`\`\`sql
+```sql
 -- Approved spend by event
 SELECT
     event_id,
@@ -1696,7 +1696,7 @@ FROM club_treasury_analytics.approved_claims
 WHERE year = '2026'
 GROUP BY tier
 ORDER BY tier;
-\`\`\`
+```
 
 These are example queries against the CDK-defined analytics schema; they require the corresponding S3 data to have been written and the Glue/Athena resources to be deployed and configured.
 
@@ -1711,15 +1711,15 @@ These are example queries against the CDK-defined analytics schema; they require
 <details>
 <summary><strong>Service implementation: CloudFormation and CDK</strong></summary>
 
-**CloudFormation in the live stack:** \`scripts/live-stack.mjs\` programmatically assembles a CloudFormation template. It defines resources, references, conditions, IAM policies, parameters and outputs, then writes the JSON template to the path supplied on the command line. It does not deploy the template merely by being executed.
+**CloudFormation in the live stack:** `scripts/live-stack.mjs` programmatically assembles a CloudFormation template. It defines resources, references, conditions, IAM policies, parameters and outputs, then writes the JSON template to the path supplied on the command line. It does not deploy the template merely by being executed.
 
-**Conditional deployment:** community resources are controlled by the \`EnableCommunity\` parameter and a CloudFormation condition. When disabled, community-only resources and their related outputs are omitted from the stack deployment.
+**Conditional deployment:** community resources are controlled by the `EnableCommunity` parameter and a CloudFormation condition. When disabled, community-only resources and their related outputs are omitted from the stack deployment.
 
-**Sensitive parameters:** Google client secrets and OTP secrets are declared with \`NoEcho\` in the generated template. This masks parameter values in normal CloudFormation display paths; it is not a substitute for a proper secret lifecycle or secure parameter delivery.
+**Sensitive parameters:** Google client secrets and OTP secrets are declared with `NoEcho` in the generated template. This masks parameter values in normal CloudFormation display paths; it is not a substitute for a proper secret lifecycle or secure parameter delivery.
 
 **AWS CDK in the extended stack:** CDK provides TypeScript constructs for defining the KMS key, Cognito pool, DynamoDB table, S3 buckets, Glue catalogue, Athena workgroup, SNS topics, Lambda functions, Step Functions state machine and HTTP API. CDK synthesis converts those constructs into CloudFormation templates.
 
-\`\`\`mermaid
+```mermaid
 flowchart LR
     SRC["Infrastructure source code"]
     SRC --> LIVE["Live template generator"]
@@ -1739,7 +1739,7 @@ flowchart LR
     class LIVE,JSON,CDK,SYNTH,CFN synth
     class DEPLOY deploy
     class RES result
-\`\`\`
+```
 
 **Deployment safety:** synthesise and inspect templates before deployment. Use change sets for production changes, confirm resource replacement/deletion behaviour, preserve stateful resources and verify outputs after deployment. Never assume a successful local synthesis means the stack is live.
 
@@ -1751,7 +1751,7 @@ flowchart LR
 
 The following combines the live implementation and, where explicitly labelled, the extended CDK analytics design. It is a conceptual lifecycle map; the Step Functions/Bedrock/Glue/Athena path is not automatically invoked by the live direct-Lambda approval route.
 
-\`\`\`mermaid
+```mermaid
 flowchart TD
     MEMBER["Member submits expense"]
     COG["Cognito identity"]
@@ -1787,29 +1787,29 @@ flowchart TD
     class LAMBDA,S3,DDB,REVIEW,CLOSE live
     class TX,AUDIT transaction
     class ANALYTICS,GLUE,ATHENA extended
-\`\`\`
+```
 
 ### AWS implementation evidence map
 
 | AWS service | Source file | What to inspect |
 |---|---|---|
-| Cognito | \`scripts/live-stack.mjs\` | User Pool, app clients, groups, Google provider and domain |
-| API Gateway | \`scripts/live-stack.mjs\` | HTTP API, JWT authorizers, routes, CORS and integration |
-| Lambda | \`scripts/live-stack.mjs\`, \`services/live/handler.cjs\` | Runtime, handler, environment, role and request operations |
-| DynamoDB | \`services/live/handler.cjs\`, \`services/live/community.cjs\` | Queries, conditional writes, transactions and revision guard |
-| S3 | \`services/live/handler.cjs\` | PutObject, GetObject, object key and content validation |
-| IAM | \`scripts/live-stack.mjs\`, \`infra/lib/club-treasury-stack.ts\` | Trust policies, execution permissions and resource scoping |
-| Secrets Manager | \`scripts/live-stack.mjs\`, \`services/live/handler.cjs\` | Secret resource, retrieval, cache and Gmail OAuth |
-| SES | \`services/live/handler.cjs\`, \`infra/lib/club-treasury-stack.ts\` | OTP provider and notification permissions |
-| CloudWatch | Lambda runtime and CDK \`makeLambda\` | Log delivery, retention and runtime diagnostics |
-| Step Functions | \`infra/statemachine/claim-approval.asl.json\` | Task states, callbacks, timeouts, retries and choices |
-| Bedrock | \`infra/lib/club-treasury-stack.ts\` | Model ID, InvokeModel permission and analysis Lambda |
-| KMS | \`infra/lib/club-treasury-stack.ts\` | CMK, rotation, encryption and separated decrypt grants |
-| SNS | \`infra/lib/club-treasury-stack.ts\` | Alert topics and publisher permissions |
-| Glue | \`infra/lib/club-treasury-stack.ts\` | Analytics database, schema and partition projection |
-| Athena | \`infra/lib/club-treasury-stack.ts\` | Workgroup, SQL API permissions and encrypted output |
-| CloudFormation | \`scripts/live-stack.mjs\` | Resource template, conditions, parameters and outputs |
-| CDK | \`infra/lib/club-treasury-stack.ts\` | Extended infrastructure constructs and synthesis |
+| Cognito | `scripts/live-stack.mjs` | User Pool, app clients, groups, Google provider and domain |
+| API Gateway | `scripts/live-stack.mjs` | HTTP API, JWT authorizers, routes, CORS and integration |
+| Lambda | `scripts/live-stack.mjs`, `services/live/handler.cjs` | Runtime, handler, environment, role and request operations |
+| DynamoDB | `services/live/handler.cjs`, `services/live/community.cjs` | Queries, conditional writes, transactions and revision guard |
+| S3 | `services/live/handler.cjs` | PutObject, GetObject, object key and content validation |
+| IAM | `scripts/live-stack.mjs`, `infra/lib/club-treasury-stack.ts` | Trust policies, execution permissions and resource scoping |
+| Secrets Manager | `scripts/live-stack.mjs`, `services/live/handler.cjs` | Secret resource, retrieval, cache and Gmail OAuth |
+| SES | `services/live/handler.cjs`, `infra/lib/club-treasury-stack.ts` | OTP provider and notification permissions |
+| CloudWatch | Lambda runtime and CDK `makeLambda` | Log delivery, retention and runtime diagnostics |
+| Step Functions | `infra/statemachine/claim-approval.asl.json` | Task states, callbacks, timeouts, retries and choices |
+| Bedrock | `infra/lib/club-treasury-stack.ts` | Model ID, InvokeModel permission and analysis Lambda |
+| KMS | `infra/lib/club-treasury-stack.ts` | CMK, rotation, encryption and separated decrypt grants |
+| SNS | `infra/lib/club-treasury-stack.ts` | Alert topics and publisher permissions |
+| Glue | `infra/lib/club-treasury-stack.ts` | Analytics database, schema and partition projection |
+| Athena | `infra/lib/club-treasury-stack.ts` | Workgroup, SQL API permissions and encrypted output |
+| CloudFormation | `scripts/live-stack.mjs` | Resource template, conditions, parameters and outputs |
+| CDK | `infra/lib/club-treasury-stack.ts` | Extended infrastructure constructs and synthesis |
 
 ### What is implemented, defined, or dependent on configuration?
 
