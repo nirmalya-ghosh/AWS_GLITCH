@@ -105,13 +105,13 @@ The following service artwork uses the AWS Architecture Icons package, which is 
     <td align="center"><img src="https://cdn.jsdelivr.net/npm/@aws-icons/svg@4.1.1/icons/architecture-service/amazon-cognito.svg" width="58" alt="Amazon Cognito"/><br/><b>Amazon Cognito</b><br/><sub>Identity and JWTs</sub></td>
     <td align="center"><img src="https://cdn.jsdelivr.net/npm/@aws-icons/svg@4.1.1/icons/architecture-service/amazon-api-gateway.svg" width="58" alt="Amazon API Gateway"/><br/><b>API Gateway</b><br/><sub>HTTP API and JWT auth</sub></td>
     <td align="center"><img src="https://cdn.jsdelivr.net/npm/@aws-icons/svg@4.1.1/icons/architecture-service/aws-lambda.svg" width="58" alt="AWS Lambda"/><br/><b>AWS Lambda</b><br/><sub>Node.js request logic</sub></td>
-    <td align="center"><img src="https://cdn.jsdelivr.net/npm/@aws-icons/svg@4.1.1/icons/architecture-service/amazon-dynamodb.svg" width="58" alt="Amazon DynamoDB"/><br/><b>DynamoDB</b><br/><sub>Ledger and transactions</sub></td>
+    <td align="center"><img src="https://cdn.jsdelivr.net/npm/@aws-icons/svg@4.1.1/icons/architecture-service/amazon-dynamo-db.svg" width="58" alt="Amazon DynamoDB"/><br/><b>DynamoDB</b><br/><sub>Ledger and transactions</sub></td>
   </tr>
   <tr>
-    <td align="center"><img src="https://cdn.jsdelivr.net/npm/@aws-icons/svg@4.1.1/icons/architecture-service/amazon-s3.svg" width="58" alt="Amazon S3"/><br/><b>Amazon S3</b><br/><sub>Private receipt objects</sub></td>
+    <td align="center"><img src="https://cdn.jsdelivr.net/npm/@aws-icons/svg@4.1.1/icons/architecture-service/amazon-simple-storage-service.svg" width="58" alt="Amazon S3"/><br/><b>Amazon S3</b><br/><sub>Private receipt objects</sub></td>
     <td align="center"><img src="https://cdn.jsdelivr.net/npm/@aws-icons/svg@4.1.1/icons/architecture-service/aws-secrets-manager.svg" width="58" alt="AWS Secrets Manager"/><br/><b>Secrets Manager</b><br/><sub>Gmail sender secret</sub></td>
-    <td align="center"><img src="https://cdn.jsdelivr.net/npm/@aws-icons/svg@4.1.1/icons/architecture-service/amazon-cloudwatch.svg" width="58" alt="Amazon CloudWatch"/><br/><b>CloudWatch</b><br/><sub>Lambda log destination</sub></td>
-    <td align="center"><img src="https://cdn.jsdelivr.net/npm/@aws-icons/svg@4.1.1/icons/architecture-service/amazon-ses.svg" width="58" alt="Amazon SES"/><br/><b>Amazon SES</b><br/><sub>Optional OTP provider</sub></td>
+    <td align="center"><img src="https://cdn.jsdelivr.net/npm/@aws-icons/svg@4.1.1/icons/architecture-service/amazon-cloud-watch.svg" width="58" alt="Amazon CloudWatch"/><br/><b>CloudWatch</b><br/><sub>Lambda log destination</sub></td>
+    <td align="center"><img src="https://cdn.jsdelivr.net/npm/@aws-icons/svg@4.1.1/icons/architecture-service/amazon-simple-email-service.svg" width="58" alt="Amazon SES"/><br/><b>Amazon SES</b><br/><sub>Optional OTP provider</sub></td>
   </tr>
 </table>
 
