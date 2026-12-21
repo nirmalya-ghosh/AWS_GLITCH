@@ -94,7 +94,7 @@ Club Treasury supports member expense submission, private receipt storage, role-
 
 ## AWS service portfolio
 
-The following icon artwork is based on the AWS Architecture Icons ecosystem. AWS publishes the official icon package and usage guidance through the [AWS Architecture Icons portal](https://aws.amazon.com/architecture/icons/). The linked icon package is pinned to a version so the README does not silently change when a CDN's `latest` alias changes.
+The following service artwork uses the AWS Architecture Icons package, which is built from the official AWS icon set. AWS publishes the source package and usage guidance through the [AWS Architecture Icons portal](https://aws.amazon.com/architecture/icons/). The CDN package is pinned to version `4.1.1` rather than a floating `latest` alias.
 
 ### Live production path
 
@@ -102,16 +102,16 @@ The following icon artwork is based on the AWS Architecture Icons ecosystem. AWS
 
 <table>
   <tr>
-    <td align="center"><img src="https://cdn.jsdelivr.net/npm/aws-icons@3.3.0/icons/architecture-service/AmazonCognito.svg" width="58" alt="Amazon Cognito"/><br/><b>Amazon Cognito</b><br/><sub>Identity and JWTs</sub></td>
-    <td align="center"><img src="https://cdn.jsdelivr.net/npm/aws-icons@3.3.0/icons/architecture-service/AmazonAPIGateway.svg" width="58" alt="Amazon API Gateway"/><br/><b>API Gateway</b><br/><sub>HTTP API and JWT auth</sub></td>
-    <td align="center"><img src="https://cdn.jsdelivr.net/npm/aws-icons@3.3.0/icons/architecture-service/AWSLambda.svg" width="58" alt="AWS Lambda"/><br/><b>AWS Lambda</b><br/><sub>Node.js request logic</sub></td>
-    <td align="center"><img src="https://cdn.jsdelivr.net/npm/aws-icons@3.3.0/icons/architecture-service/AmazonDynamoDB.svg" width="58" alt="Amazon DynamoDB"/><br/><b>DynamoDB</b><br/><sub>Ledger and transactions</sub></td>
+    <td align="center"><img src="https://cdn.jsdelivr.net/npm/@aws-icons/svg@4.1.1/icons/architecture-service/amazon-cognito.svg" width="58" alt="Amazon Cognito"/><br/><b>Amazon Cognito</b><br/><sub>Identity and JWTs</sub></td>
+    <td align="center"><img src="https://cdn.jsdelivr.net/npm/@aws-icons/svg@4.1.1/icons/architecture-service/amazon-api-gateway.svg" width="58" alt="Amazon API Gateway"/><br/><b>API Gateway</b><br/><sub>HTTP API and JWT auth</sub></td>
+    <td align="center"><img src="https://cdn.jsdelivr.net/npm/@aws-icons/svg@4.1.1/icons/architecture-service/aws-lambda.svg" width="58" alt="AWS Lambda"/><br/><b>AWS Lambda</b><br/><sub>Node.js request logic</sub></td>
+    <td align="center"><img src="https://cdn.jsdelivr.net/npm/@aws-icons/svg@4.1.1/icons/architecture-service/amazon-dynamodb.svg" width="58" alt="Amazon DynamoDB"/><br/><b>DynamoDB</b><br/><sub>Ledger and transactions</sub></td>
   </tr>
   <tr>
-    <td align="center"><img src="https://cdn.jsdelivr.net/npm/aws-icons@3.3.0/icons/architecture-service/AmazonS3.svg" width="58" alt="Amazon S3"/><br/><b>Amazon S3</b><br/><sub>Private receipt objects</sub></td>
-    <td align="center"><img src="https://cdn.jsdelivr.net/npm/aws-icons@3.3.0/icons/architecture-service/AWSSecretsManager.svg" width="58" alt="AWS Secrets Manager"/><br/><b>Secrets Manager</b><br/><sub>Gmail sender secret</sub></td>
-    <td align="center"><img src="https://cdn.jsdelivr.net/npm/aws-icons@3.3.0/icons/architecture-service/AmazonCloudWatch.svg" width="58" alt="Amazon CloudWatch"/><br/><b>CloudWatch</b><br/><sub>Lambda log destination</sub></td>
-    <td align="center"><img src="https://cdn.jsdelivr.net/npm/aws-icons@3.3.0/icons/architecture-service/AmazonSimpleEmailService.svg" width="58" alt="Amazon SES"/><br/><b>Amazon SES</b><br/><sub>Optional OTP provider</sub></td>
+    <td align="center"><img src="https://cdn.jsdelivr.net/npm/@aws-icons/svg@4.1.1/icons/architecture-service/amazon-s3.svg" width="58" alt="Amazon S3"/><br/><b>Amazon S3</b><br/><sub>Private receipt objects</sub></td>
+    <td align="center"><img src="https://cdn.jsdelivr.net/npm/@aws-icons/svg@4.1.1/icons/architecture-service/aws-secrets-manager.svg" width="58" alt="AWS Secrets Manager"/><br/><b>Secrets Manager</b><br/><sub>Gmail sender secret</sub></td>
+    <td align="center"><img src="https://cdn.jsdelivr.net/npm/@aws-icons/svg@4.1.1/icons/architecture-service/amazon-cloudwatch.svg" width="58" alt="Amazon CloudWatch"/><br/><b>CloudWatch</b><br/><sub>Lambda log destination</sub></td>
+    <td align="center"><img src="https://cdn.jsdelivr.net/npm/@aws-icons/svg@4.1.1/icons/architecture-service/amazon-ses.svg" width="58" alt="Amazon SES"/><br/><b>Amazon SES</b><br/><sub>Optional OTP provider</sub></td>
   </tr>
 </table>
 
